@@ -88,6 +88,24 @@ python ilife798_launch.py
 - **配额与到期**：次数用完或到期后，启动器启动时 / 控制台加载时自动跳过并清理凭证。
 - **App 备份永不改写**：只对顶层是数组的 `accounts.json` / `extra.json` 扣次数、写到到期日。
 
+## 启动方式
+
+仓库里有三个入口，Windows 用户可直接双击：
+
+| 文件 | 作用 |
+|---|---|
+| `run.bat` | 统一启动器（所有功能一张菜单）—— 双击即用 |
+| `run-menu.bat` | 直接进入批量任务控制台 |
+| `tools/ilife798_launch.py` | 启动器的本体，跨平台 |
+
+`run.bat` / `run-menu.bat` 用 `%~dp0` 定位自己旁边的 `tools/` 目录，
+不含任何绝对路径，整个仓库放在哪里都能跑。
+
+账号文件路径约定（可改 `tools/ilife798_reports.py` 与启动器里的常量）：
+
+- 账号库：`C:/ilife798/accounts.json`
+- 报告目录：`C:/ilife798/reports`
+
 ## 安全
 
 **不要提交含真实 token 的文件。** 仓库已通过 `.gitignore` 排除 `accounts.json`、`extra.json`、
