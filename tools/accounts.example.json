@@ -1,0 +1,14 @@
+[
+  {
+    "name": "账号A",
+    "uid": "652663612",
+    "app_token": "ApplicationType 1,1 通道的 token",
+    "mini_token": "ApplicationType 1,5 通道的 token，可留空"
+  },
+  {
+    "name": "账号B",
+    "uid": "652663613",
+    "app_token": "",
+    "mini_token": "只有积分通道也够跑"
+  }
+]

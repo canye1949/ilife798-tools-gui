@@ -1,0 +1,1261 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+ILife798 批量任务控制台 —— 交互式调参，不用记参数。
+
+跑批逻辑全部复用 ilife798_batch.py（BatchRunner / BatchController），这里只做三件事：
+账号选择、参数配置、结果汇总。纯标准库，Windows / macOS / Linux 都能跑。
+
+用法：
+    python ilife798_menu.py                                  # 进入菜单，记住上次的账号源与参数
+    python ilife798_menu.py --import-backup backup.json      # 指定账号源直接进菜单
+    python ilife798_menu.py --accounts accounts.json
+    python ilife798_menu.py --config my.conf.json
+
+菜单里 [9] 会打印等价的一行命令，可直接复制进 crontab / schtasks。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import sys
+import time
+from datetime import datetime, timedelta
+from typing import Dict, List, Optional, Set
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+import ilife798_pc as pc  # noqa: E402
+import ilife798_quota as quota  # noqa: E402
+import ilife798_reports as reports  # noqa: E402
+from ilife798_quota import (  # noqa: E402
+    EXPIRY_FIELD,
+    RUNS_FIELD,
+    days_left,
+    expiry_text,
+    is_dead,
+    is_expired,
+    parse_expiry,
+    parse_quota,
+    quota_text,
+    runs_left,
+)
+from ilife798_quota import prune as purge_expired  # noqa: E402
+from ilife798_batch import (  # noqa: E402
+    DEFAULT_CONCURRENCY,
+    MAX_CONCURRENCY,
+    AccountResult,
+    BatchController,
+    BatchRunner,
+    Stopped,
+    StopToken,
+    TaskProgress,
+    label_of,
+    start_stop_watch,
+)
+
+DEFAULT_CONFIG = os.path.join(os.path.expanduser("~"), ".ilife798_menu.json")
+
+# ---------------------------------------------------------------- 终端
+
+ANSI = True
+
+
+def normalize_path(raw: str) -> str:
+    """清洗用户输入的路径，并还原 git-bash / MSYS 把 POSIX 路径扭成 Windows 形式时的残留。
+
+    MSYS 在把斜杠开头的 POSIX 路径传给 python.exe 时可能扭成反斜杠形态（逗号分隔的多路径更容易中招），
+    Python 在这个形状下认不出盘符；这里统一还原成 "C:/Users/x"，两种写法都能用。
+    """
+    path = (raw or "").strip().strip('"').strip("'")
+    if os.name == "nt":
+        match = re.match(r"^[\\/]([A-Za-z])[\\/](.+)$", path)
+        if match:
+            path = "%s:/%s" % (match.group(1).upper(), match.group(2).replace("\\", "/"))
+        else:
+            path = path.replace("\\", "/")
+    return path
+
+
+def enable_ansi() -> bool:
+    """Win10+ 打开 VT 处理，让 \033[...m 生效；失败就退化成纯文本。"""
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-11)
+        mode = ctypes.c_uint32()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        return bool(kernel32.SetConsoleMode(handle, mode.value | 0x0004))
+    except Exception:
+        return False
+
+
+def c(text: str, code: str) -> str:
+    return "\033[%sm%s\033[0m" % (code, text) if ANSI else text
+
+
+def bold(text: str) -> str:
+    return c(text, "1")
+
+
+def clear() -> None:
+    if ANSI:
+        print("\033[2J\033[H", end="")
+    else:
+        print()
+
+
+def rule(char: str = "-", width: int = 68) -> None:
+    print(c(char * width, "90"))
+
+
+# ---------------------------------------------------------------- 配置
+
+
+class Ctx:
+    def __init__(self) -> None:
+        self.config_path = DEFAULT_CONFIG
+        self.source_path = ""
+        self.source_kind = ""
+        self.backup_files: List[str] = []
+        self.account_files: List[str] = []
+        self.accounts: List[Dict[str, object]] = []
+        self.selected: Set[int] = set()
+        self.mode = "parallel"
+        self.workers = DEFAULT_CONCURRENCY
+        self.max_rounds = 0
+        self.dry_run = False
+        self.report_enabled = True
+        self.report_dir = reports.REPORTS_DIR
+        self.reports_keep = reports.DEFAULT_KEEP
+        self.stop_enabled = False
+        self.stop_path = ""
+
+    # ---- 持久化
+
+    def to_dict(self) -> Dict[str, object]:
+        return {
+            "source_path": self.source_path,
+            "mode": self.mode,
+            "workers": self.workers,
+            "max_rounds": self.max_rounds,
+            "dry_run": self.dry_run,
+            "report_enabled": self.report_enabled,
+            "report_dir": self.report_dir,
+            "reports_keep": self.reports_keep,
+            "stop_enabled": self.stop_enabled,
+            "stop_path": self.stop_path,
+        }
+
+    def load_config(self) -> None:
+        if not os.path.exists(self.config_path):
+            return
+        try:
+            with open(self.config_path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+        except Exception:
+            return
+        for key in ("source_path", "mode", "workers", "max_rounds", "dry_run",
+                    "report_enabled", "report_dir", "reports_keep", "stop_enabled", "stop_path"):
+            if key in data:
+                setattr(self, key, data[key])
+        self.workers = max(1, min(int(self.workers or DEFAULT_CONCURRENCY), MAX_CONCURRENCY))
+        self.reports_keep = int(self.reports_keep or reports.DEFAULT_KEEP)
+        if not self.report_dir:
+            self.report_dir = reports.REPORTS_DIR
+        if self.mode not in ("parallel", "sequential"):
+            self.mode = "parallel"
+
+    def save_config(self) -> None:
+        try:
+            with open(self.config_path, "w", encoding="utf-8") as handle:
+                json.dump(self.to_dict(), handle, ensure_ascii=False, indent=2, sort_keys=True)
+        except Exception as exc:
+            print(c("配置保存失败：%s" % exc, "33"))
+
+    # ---- 账号源
+
+    def load_source(self, raw: str) -> bool:
+        """可以一次给多个文件（逗号或分号分隔），按 uid 合并成一份账号表。
+
+        典型用法：App 导出的备份 + 手工补 token 的 accounts.json 一起喂进来。
+        同一 uid 的多条记录会互补（一边有 App token、一边有小程序 token 就都留下），
+        新 uid 直接追加；两边都有的 uid 只补齐空字段，不覆盖已有值。
+        """
+        cleaned = (raw or "").replace(";", ",").replace("，", ",")
+        paths = [normalize_path(p) for p in cleaned.split(",")]
+        paths = [p for p in paths if p]
+        if not paths:
+            return False
+        missing = [p for p in paths if not os.path.exists(p)]
+        if missing:
+            print(c("找不到文件：%s" % "、".join(missing), "31"))
+            return False
+
+        backups: List[str] = []
+        files: List[str] = []
+        for path in paths:
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    probe = json.load(handle)
+            except Exception as exc:
+                print(c("不是有效 JSON：%s（%s）" % (path, exc), "31"))
+                return False
+            if isinstance(probe, dict) and isinstance(probe.get("accounts"), list):
+                backups.append(path)
+            elif isinstance(probe, list):
+                files.append(path)
+            else:
+                print(c("认不出这个文件的格式（要备份 JSON 或 accounts.json 数组）：%s" % path, "31"))
+                return False
+
+        try:
+            accounts = pc.load_accounts(files, backups, None)
+        except SystemExit as exc:  # load_accounts 用 SystemExit 报没有可用账号
+            print(c("解析失败：%s" % exc, "31"))
+            return False
+        except Exception as exc:
+            print(c("解析失败：%s" % exc, "31"))
+            return False
+
+        # ilife798_pc 的账号标准化只保留已知字段，会把 expires_at 丢掉；
+        # 这里按 uid 从原始文件把到期日补回来，再做过期过滤。
+        quota_by_uid: Dict[str, Dict[str, object]] = {}
+        for path in files:
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    for item in json.load(handle):
+                        if not isinstance(item, dict) or not item.get("uid"):
+                            continue
+                        extra = {}
+                        if item.get(EXPIRY_FIELD):
+                            extra[EXPIRY_FIELD] = item[EXPIRY_FIELD]
+                        if item.get(RUNS_FIELD) not in (None, ""):
+                            extra[RUNS_FIELD] = item[RUNS_FIELD]
+                        if extra:
+                            quota_by_uid[str(item["uid"])] = extra
+            except Exception:
+                continue
+        for account in accounts:
+            extra = quota_by_uid.get(str(account.get("uid") or ""))
+            if extra:
+                account.update(extra)
+
+        dead = [item for item in accounts if is_dead(item)]
+        if dead:
+            print(c("跳过 %d 个不可用账号（已到期或用完次数）：%s" % (
+                len(dead), "、".join(label_of(item) for item in dead)), "33"))
+            accounts = [item for item in accounts if not is_dead(item)]
+            if not accounts:
+                print(c("全部账号都不可用：在启动器 [e] 里清理，或重新登录", "31"))
+                return False
+
+        kinds = []
+        if backups:
+            kinds.append("备份×%d" % len(backups))
+        if files:
+            kinds.append("accounts×%d" % len(files))
+        self.backup_files = backups
+        self.account_files = files
+        self.source_path = ",".join(paths)
+        self.source_kind = " + ".join(kinds)
+        self.accounts = accounts
+        self.selected = set(range(len(accounts)))
+        base = os.path.dirname(os.path.abspath(paths[0])) or "."
+        self.stop_path = os.path.join(base, "STOP")
+        return True
+
+    # ---- 派生
+
+    @property
+    def chosen(self) -> List[Dict[str, object]]:
+        return [self.accounts[i] for i in sorted(self.selected)]
+
+    def channels(self, account: Dict[str, object]) -> str:
+        parts = []
+        if account.get("app_token"):
+            parts.append("App")
+        if account.get("mini_token"):
+            parts.append("小程序")
+        return "+".join(parts) or "无"
+
+
+# ---------------------------------------------------------------- 渲染
+
+
+def render(ctx: Ctx) -> None:
+    clear()
+    print(bold("=== ILife798 批量任务控制台 ==="))
+    rule("=")
+    if ctx.accounts:
+        paths = [p for p in (ctx.source_path or "").split(",") if p]
+        shown = paths[0] if len(paths) == 1 else " + ".join(os.path.basename(p) for p in paths)
+        print("账号源 : %s  %s" % (c(shown or "未载入", "36"), c("（%s）" % (ctx.source_kind or "-"), "90")))
+        print("账号数 : %s / %s 已选" % (c(str(len(ctx.selected)), "32" if ctx.selected else "33"), len(ctx.accounts)))
+    else:
+        print(c("账号源 : 未载入（先按 [8] 选文件）", "33"))
+    print("模式   : %s   %s" % (
+        c("并行" if ctx.mode == "parallel" else "串行", "36"),
+        "并发度 %d" % ctx.workers if ctx.mode == "parallel" else "按 uid 逐个执行",
+    ))
+    print("轮次   : %s" % ("不限" if ctx.max_rounds == 0 else "每个任务最多 %d 轮" % ctx.max_rounds))
+    print("dry-run: %s" % (c("开（只读，不发 score-send）", "33") if ctx.dry_run else c("关（真跑）", "32")))
+    if ctx.report_enabled:
+        print("报告   : %s  保留 %s 份" % (
+            c(ctx.report_dir, "36"),
+            "全部" if ctx.reports_keep <= 0 else "%d" % ctx.reports_keep))
+    else:
+        print("报告   : %s" % c("不写", "90"))
+    print("停止   : %s" % (ctx.stop_path if ctx.stop_enabled else c("不可外部中止（Ctrl+C 仍可用）", "90")))
+    rule("=")
+    print(" [1] 选择账号 (%d/%d)" % (len(ctx.selected), len(ctx.accounts)))
+    print(" [2] 切换模式  并行 / 串行")
+    print(" [3] 并发度    (%d)" % ctx.workers)
+    print(" [4] 单任务最大轮次 (%s)" % ("不限" if ctx.max_rounds == 0 else ctx.max_rounds))
+    print(" [5] dry-run   (%s)" % ("开" if ctx.dry_run else "关"))
+    print(" [6] 报告目录 / 保留份数")
+    print(" [7] 停止文件")
+    print(" [8] 切换账号源 (可逗号分隔多个文件)")
+    print(" [9] 预览等价命令")
+    print(" %s  运行" % c("[r]", "32"))
+    print(" %s  退出" % c("[q]", "90"))
+    rule("-")
+
+
+# ---------------------------------------------------------------- 各菜单项
+
+
+def ask(prompt: str, default: str = "") -> str:
+    hint = " [回车=%s]" % default if default else ""
+    try:
+        raw = input("%s%s> " % (prompt, hint))
+    except EOFError:
+        raise KeyboardInterrupt
+    raw = raw.strip()
+    return raw if raw else default
+
+
+def parse_selection(text: str, total: int) -> Set[int]:
+    picked: Set[int] = set()
+    for part in text.replace(" ", "").split(","):
+        if not part:
+            continue
+        if "-" in part:
+            left, _, right = part.partition("-")
+            try:
+                a, b = int(left), int(right)
+            except ValueError:
+                continue
+            if a > b:
+                a, b = b, a
+            picked.update(x for x in range(a, b + 1) if 1 <= x <= total)
+        else:
+            try:
+                value = int(part)
+            except ValueError:
+                continue
+            if 1 <= value <= total:
+                picked.add(value)
+    return picked
+
+
+def choose_accounts(ctx: Ctx) -> None:
+    if not ctx.accounts:
+        print(c("先按 [8] 载入账号源", "33"))
+        time.sleep(1.2)
+        return
+    while True:
+        clear()
+        print(bold("选择账号") + c("  （a 全选 · n 全不选 · i 反选 · 1,3-5 切换 · 回车返回）", "90"))
+        rule("=")
+        for index, account in enumerate(ctx.accounts, start=1):
+            mark = c("[x]", "32") if (index - 1) in ctx.selected else "[ ]"
+            uid = str(account.get("uid") or "")
+            short = (uid[:10] + "…") if len(uid) > 10 else (uid or "-")
+            print(" %2d %s %-14s %-14s %-10s %s" % (
+                index, mark, label_of(account), short, ctx.channels(account),
+                c(str(account.get("phone") or ""), "90"),
+            ))
+        rule("=")
+        print("已选 %d / %d" % (len(ctx.selected), len(ctx.accounts)))
+        try:
+            raw = input("操作> ").strip().lower()
+        except EOFError:
+            return
+        if not raw:
+            return
+        if raw == "a":
+            ctx.selected = set(range(len(ctx.accounts)))
+        elif raw == "n":
+            ctx.selected = set()
+        elif raw == "i":
+            ctx.selected = set(range(len(ctx.accounts))) - ctx.selected
+        else:
+            picked = parse_selection(raw, len(ctx.accounts))
+            if not picked:
+                print(c("没看懂这个输入：%s" % raw, "33"))
+                time.sleep(1)
+                continue
+            for one_based in picked:
+                index = one_based - 1
+                if index in ctx.selected:
+                    ctx.selected.discard(index)
+                else:
+                    ctx.selected.add(index)
+
+
+def set_workers(ctx: Ctx) -> None:
+    raw = ask("并发度 1-%d" % MAX_CONCURRENCY, str(ctx.workers))
+    try:
+        value = int(raw)
+    except ValueError:
+        return
+    ctx.workers = max(1, min(value, MAX_CONCURRENCY))
+
+
+def set_max_rounds(ctx: Ctx) -> None:
+    raw = ask("每个任务最多执行轮次（0=不限）", str(ctx.max_rounds))
+    try:
+        ctx.max_rounds = max(0, int(raw))
+    except ValueError:
+        return
+
+
+def edit_text(ctx: Ctx, attr: str, title: str) -> None:
+    current = getattr(ctx, attr) or ""
+    raw = ask(title, current)
+    setattr(ctx, attr, raw)
+
+
+def change_source(ctx: Ctx) -> None:
+    default = ctx.source_path or "/c/ilife798/backup.json"
+    raw = ask("账号源路径（多个用逗号分隔）", default)
+    if not raw:
+        return
+    if ctx.load_source(raw):
+        print(c("载入 %d 个账号，全部已选" % len(ctx.accounts), "32"))
+        time.sleep(0.8)
+
+
+def preview_command(ctx: Ctx) -> None:
+    parts = ["python", "ilife798_batch.py", "run"]
+    if not ctx.source_path:
+        print(c("先载入账号源", "33"))
+        time.sleep(1)
+        return
+    # 统一用 --source：batch 自己按文件内容判断是备份还是账号数组，沾到路径写法也不会猜错
+    if ctx.source_path:
+        parts += ["--source", ctx.source_path]
+    parts += ["--mode", ctx.mode]
+    if ctx.mode == "parallel":
+        parts += ["--workers", str(ctx.workers)]
+    if ctx.max_rounds:
+        parts += ["--max-rounds", str(ctx.max_rounds)]
+    if ctx.dry_run:
+        parts += ["--dry-run"]
+    if ctx.report_enabled:
+        parts += ["--reports-dir", ctx.report_dir, "--reports-keep", str(ctx.reports_keep)]
+    else:
+        parts += ["--no-report"]
+    if ctx.stop_enabled and ctx.stop_path:
+        parts += ["--stop-file", ctx.stop_path]
+    uids = [str(a.get("uid") or "") for a in ctx.chosen if a.get("uid")]
+    if len(uids) < len(ctx.accounts):
+        parts += ["--names", ",".join(uids)]
+
+    clear()
+    print(bold("等价命令") + c("  （复制即可，含当前所有参数）", "90"))
+    rule("=")
+    print(" ".join(parts))
+    rule("=")
+    print(c("注意：--names 用 uid，因为备份里可能有同名账号。", "90"))
+    try:
+        input("回车返回> ")
+    except EOFError:
+        pass
+
+
+def plan_lines(ctx: Ctx) -> List[str]:
+    lines = [
+        "账号 %d 个（共 %d）" % (len(ctx.chosen), len(ctx.accounts)),
+        "模式 %s%s" % ("并行 · 并发度 %d" % ctx.workers if ctx.mode == "parallel" else "串行 · 按 uid 逐个",
+                      ""),
+        "轮次 %s" % ("不限" if ctx.max_rounds == 0 else "每个任务最多 %d 轮" % ctx.max_rounds),
+        "dry-run %s" % ("开" if ctx.dry_run else "关"),
+    ]
+    if ctx.report_enabled:
+        lines.append("报告 %s（保留 %s 份）" % (
+            ctx.report_dir, "全部" if ctx.reports_keep <= 0 else ctx.reports_keep))
+    if ctx.stop_enabled and ctx.stop_path:
+        lines.append("停止文件 %s" % ctx.stop_path)
+    return lines
+
+
+def write_report(ctx: Ctx, results: List[AccountResult], elapsed_ms: int, stopped: bool) -> None:
+    if not ctx.report_enabled:
+        return
+    payload = {
+        "mode": ctx.mode,
+        "workers": ctx.workers,
+        "dry_run": ctx.dry_run,
+        "stopped": stopped,
+        "elapsed_ms": elapsed_ms,
+        "total_gained": sum(int(r.gained or 0) for r in results),
+        "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "accounts": [r.as_dict() for r in results],
+    }
+    try:
+        path, removed = reports.write_report(payload, ctx.report_dir, ctx.reports_keep)
+        print(c("报告已写入 %s" % path, "90"))
+        if removed:
+            print(c("按上限清理旧报告 %d 份" % len(removed), "90"))
+    except Exception as exc:
+        print(c("报告写入失败：%s" % exc, "33"))
+
+
+def uniquify(targets: List[Dict[str, object]]) -> List[Dict[str, object]]:
+    """备份里常有同名账号（例如 4 个「26.12.12」），日志和汇总会分不清是哪一个。
+
+    只在出现重名时给显示名追加 uid 前 6 位，唯一名字保持原样，报告里也能一眼对上。
+    """
+    counts: Dict[str, int] = {}
+    for account in targets:
+        name = label_of(account)
+        counts[name] = counts.get(name, 0) + 1
+    out: List[Dict[str, object]] = []
+    for account in targets:
+        name = label_of(account)
+        if counts[name] > 1:
+            clone = dict(account)
+            clone["name"] = "%s·%s" % (name, str(account.get("uid") or "")[:6])
+            out.append(clone)
+        else:
+            out.append(account)
+    return out
+
+
+def do_run(ctx: Ctx) -> None:
+    if not ctx.accounts:
+        print(c("先按 [8] 载入账号源", "33"))
+        time.sleep(1.2)
+        return
+    targets = uniquify(ctx.chosen)
+    if not targets:
+        print(c("一个账号都没选", "33"))
+        time.sleep(1.2)
+        return
+
+    clear()
+    print(bold("即将执行"))
+    rule("=")
+    for line in plan_lines(ctx):
+        print("  " + line)
+    rule("=")
+    answer = ask("确认开始？(y=开始，其他=返回)", "y")
+    if answer.lower() not in ("y", "yes", "是"):
+        return
+
+    gateway = os.environ.get("ILIFE798_API_GATEWAY") or os.environ.get("API_GATEWAY") or pc.DEFAULT_GATEWAY
+    app_salt = os.environ.get("ILIFE798_SIGN_SALT") or os.environ.get("SIGN_SALT") or pc.DEFAULT_APP_SALT
+    mini_salt = os.environ.get("ILIFE798_MINI_SIGN_SALT") or os.environ.get("MINI_SIGN_SALT") or pc.DEFAULT_MINI_SALT
+
+    def factory(_account: Dict[str, object]):
+        return pc.Client(gateway, app_salt, mini_salt)
+
+    stop = StopToken()
+    if ctx.stop_enabled and ctx.stop_path:
+        start_stop_watch(ctx.stop_path, stop)
+
+    last: Dict[str, tuple] = {}
+
+    def on_progress(progress: TaskProgress, label: Optional[str]) -> None:
+        key = label or "-"
+        signature = (progress.mission_name, progress.round, progress.total, progress.gained)
+        if last.get(key) == signature:
+            return
+        last[key] = signature
+        print("    " + progress.text(label))
+
+    def on_account_start(index: int, total: int, label: str) -> None:
+        print(c("[%d/%d] %s" % (index, total, label), "36"))
+
+    def on_account_done(result: AccountResult, index: int, total: int) -> None:
+        print("  [%d/%d] %s -> %s" % (index, total, result.label, result.message))
+
+    runner = BatchRunner(
+        factory,
+        concurrency=ctx.workers,
+        stop=stop,
+        on_progress=on_progress,
+        on_account_start=on_account_start,
+        on_account_done=on_account_done,
+        max_rounds=ctx.max_rounds,
+        dry_run=ctx.dry_run,
+    )
+    controller = BatchController(runner)
+
+    print()
+    rule("=")
+    started = int(time.time() * 1000)
+    results: List[AccountResult] = []
+    stopped = False
+    try:
+        results = controller.start(targets, mode=ctx.mode)
+    except Stopped as exc:
+        stopped = True
+        print(c("已停止：%s" % exc, "33"))
+    except KeyboardInterrupt:
+        controller.stop()
+        stopped = True
+        print(c("\n已停止（收到中断；其它账号正在收尾）", "33"))
+    except pc.SessionExpired as exc:
+        stopped = True
+        print(c("会话过期：%s" % exc, "31"))
+    elapsed_ms = int(time.time() * 1000) - started
+
+    print()
+    rule("=")
+    print(bold("汇总"))
+    total = 0
+    for result in results:
+        total += int(result.gained or 0)
+        flag = "" if result.verified else c("（未核验）", "90")
+        print("  %-14s %s%s" % (result.label, result.message, flag))
+    print("  合计 %s 分，耗时 %.1f 秒%s" % (
+        c(str(total), "32"), elapsed_ms / 1000.0, c("，已停止", "33") if stopped else "",
+    ))
+    write_report(ctx, results, elapsed_ms, stopped)
+    rule("=")
+    try:
+        input("回车返回菜单> ")
+    except EOFError:
+        pass
+
+
+# 到期 / 运行次数的实现统一放在 ilife798_quota.py（batch 与启动器都要用）
+
+
+# ---------------------------------------------------------------- add 子命令（录入账号）
+
+
+def read_entries(path: str) -> List[Dict[str, object]]:
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except Exception as exc:
+        print(c("现有文件不是有效 JSON，先修好再录：%s（%s）" % (path, exc), "31"))
+        raise SystemExit(1)
+    if isinstance(data, dict) and isinstance(data.get("accounts"), list):
+        data = data["accounts"]
+    if not isinstance(data, list):
+        print(c("现有文件不是账号数组：%s" % path, "31"))
+        raise SystemExit(1)
+    return [dict(item) for item in data if isinstance(item, dict)]
+
+
+def upsert_entry(entries: List[Dict[str, object]], name: str, uid: str, app_token: str,
+                 mini_token: str, expires: str = "", runs: Optional[int] = None) -> str:
+    """同 uid 只补空字段（不覆盖已有 token），新 uid 追加。返回 added / merged。
+
+    expires 非空时写入/刷新到期日期；runs 非 None 时写入可运行次数；
+    两个参数都只在新值有效时覆盖，传空/None 不动已有值。
+    """
+    uid = (uid or "").strip()
+    app_token = (app_token or "").strip()
+    mini_token = (mini_token or "").strip()
+    name = (name or "").strip()
+    expires = (expires or "").strip()
+    if uid:
+        for entry in entries:
+            if str(entry.get("uid") or "") == uid:
+                if app_token and not entry.get("app_token"):
+                    entry["app_token"] = app_token
+                if mini_token and not entry.get("mini_token"):
+                    entry["mini_token"] = mini_token
+                if name and not entry.get("name"):
+                    entry["name"] = name
+                if expires:
+                    entry[EXPIRY_FIELD] = expires
+                if runs is not None:
+                    entry[RUNS_FIELD] = runs
+                return "merged"
+    record = {
+        "name": name or uid,
+        "uid": uid,
+        "app_token": app_token,
+        "mini_token": mini_token,
+    }
+    if expires:
+        record[EXPIRY_FIELD] = expires
+    if runs is not None:
+        record[RUNS_FIELD] = runs
+    entries.append(record)
+    return "added"
+
+
+def warn_shape(uid: str, app_token: str, mini_token: str) -> None:
+    """形状软校验：只提醒不拦截（服务端格式变了也不该把用户卡死）。"""
+    for label, value, width in (
+        ("uid", uid or "", 16),
+        ("app_token", app_token or "", 32),
+        ("mini_token", mini_token or "", 32),
+    ):
+        if value and len(value) != width:
+            print(c("  ! %s 长度 %d，常见是 %d 位，确认没复制漏" % (label, len(value), width), "33"))
+
+
+def save_entries(path: str, entries: List[Dict[str, object]]) -> None:
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent and not os.path.isdir(parent):
+        os.makedirs(parent, exist_ok=True)
+    if os.path.exists(path):
+        try:
+            shutil.copyfile(path, path + ".bak")
+        except Exception:
+            pass
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(entries, handle, ensure_ascii=False, indent=2)
+
+
+def cmd_add(argv: List[str]) -> int:
+    global ANSI
+
+    parser = argparse.ArgumentParser(
+        prog="ilife798_menu.py add",
+        description="把账号录进补充文件（同 uid 自动合并补 token，不覆盖已有值）",
+    )
+    parser.add_argument("--file", default="C:/ilife798/extra.json", help="目标文件，默认 C:/ilife798/extra.json")
+    parser.add_argument("--name", default="")
+    parser.add_argument("--uid", default="")
+    parser.add_argument("--app-token", dest="app_token", default="", help="App 通道 token（1,1）")
+    parser.add_argument("--mini-token", dest="mini_token", default="", help="小程序积分通道 token（1,5）")
+    parser.add_argument("--runs", default="", help="可运行次数（如 5），每跑一次批量扣 1，扣完自动删除")
+    parser.add_argument("--expires", default="",
+                        help="凭证到期日期（2026-12-31 / +30d / 空=不过期），到期后自动删除")
+    parser.add_argument("--no-color", action="store_true")
+    args = parser.parse_args(argv)
+
+    ANSI = (not args.no_color) and enable_ansi()
+    path = normalize_path(args.file)
+    entries = read_entries(path)
+
+    print(bold("=== 录入账号 → %s ===" % path))
+    print(c("现有 %d 条；同 uid 只补空 token，不覆盖已有值。" % len(entries), "90"))
+    rule("=")
+
+    wrote = 0
+    if args.uid or args.app_token or args.mini_token:
+        expires = ""
+        runs = None
+        if str(args.runs or "").strip():
+            try:
+                runs = int(str(args.runs).strip())
+            except ValueError:
+                print(c("--runs 要填整数，例如 --runs 5", "31"))
+                return 1
+            if runs <= 0:
+                print(c("--runs 要大于 0（不填表示不限）", "31"))
+                return 1
+            print(c("配额：可跑 %d 轮" % runs, "33"))
+        if args.expires:
+            ok_parse, expires, note = parse_expiry(args.expires)
+            if not ok_parse:
+                print(c("到期日期没看懂：%s" % note, "31"))
+                return 1
+            print(c("凭证到期：%s（%s）" % (expires, note), "33"))
+        action = upsert_entry(entries, args.name, args.uid, args.app_token, args.mini_token,
+                              expires=expires, runs=runs)
+        warn_shape(args.uid, args.app_token, args.mini_token)
+        save_entries(path, entries)
+        wrote += 1
+        print("  %s %s（现 %d 条）" % (
+            c("+ 新增" if action == "added" else "~ 合并", "32"), args.name or args.uid, len(entries),
+        ))
+    else:
+        while True:
+            print()
+            name = ask("账号名（空 = 结束录入）", "")
+            if not name:
+                break
+            uid = ask("uid（签名要后 8 位，必填）", "")
+            if not uid:
+                print(c("  uid 为空会被整条过滤，这条先跳过", "33"))
+                continue
+            app_token = ask("app_token（App 通道 1,1，可空）", "")
+            mini_token = ask("mini_token（小程序通道 1,5，可空）", "")
+            if not app_token and not mini_token:
+                print(c("  两个 token 都空，任何通道都跑不了，这条先跳过", "33"))
+                continue
+            warn_shape(uid, app_token, mini_token)
+            expires = ""
+            runs = None
+            raw_quota = ask("可运行次数（回车=不限；数字如 5，也可填日期 2026-12-31 / +30d）", "")
+            if raw_quota:
+                ok_parse, parsed_runs, parsed_expires, note = parse_quota(raw_quota)
+                if ok_parse:
+                    runs = parsed_runs
+                    expires = parsed_expires
+                    print(c("  %s" % note, "90"))
+                else:
+                    print(c("  %s，这条按不限录入" % note, "33"))
+            action = upsert_entry(entries, name, uid, app_token, mini_token,
+                                  expires=expires, runs=runs)
+            save_entries(path, entries)
+            wrote += 1
+            print("  %s %s（现 %d 条）" % (
+                c("+ 新增" if action == "added" else "~ 合并", "32"), name, len(entries),
+            ))
+
+    if not wrote:
+        print(c("没有录入任何账号，文件未改动。", "90"))
+        return 0
+
+    rule("=")
+    print("已写入 %s（共 %d 条）" % (c(path, "36"), len(entries)))
+    print("菜单里按 [8] 填这个组合（用逗号分隔）：")
+    print(bold("  C:\\ilife798\\backup.json,%s" % path.replace("/", "\\")))
+    print(c("或直接启动：python ilife798_menu.py --accounts \"%s\"" % path, "90"))
+    return 0
+
+
+# ---------------------------------------------------------------- map-expiry 子命令（备注日期 → 到期日）
+
+
+def read_entries_any(path: str) -> List[Dict[str, object]]:
+    """备份（对象带 accounts）和账号数组都能读。"""
+    with open(path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    if isinstance(data, dict):
+        data = data.get("accounts") or []
+    if not isinstance(data, list):
+        raise ValueError("不是账号数据：%s" % path)
+    return [dict(item) for item in data if isinstance(item, dict)]
+
+
+def parse_remark_date(text: str) -> tuple:
+    """把备注里的日期解析成 "YYYY-MM-DD"（返回 (ok, 日期, 说明)）。
+
+    支持 26.12.9 / 2026.12.9 / 2026-12-09 / 26/12/09 / 261209 / 20261209；
+    两位年按 20xx 处理。允许已过去的日期（只提示，不拦）。
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return False, "", "备注为空"
+    for pattern, two_digit in (
+        (r"^(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})$", False),
+        (r"^(\d{2})[.\-/](\d{1,2})[.\-/](\d{1,2})$", True),
+        (r"^(\d{4})(\d{2})(\d{2})$", False),
+        (r"^(\d{2})(\d{2})(\d{2})$", True),
+    ):
+        match = re.match(pattern, raw)
+        if not match:
+            continue
+        year = int(match.group(1)) + (2000 if two_digit else 0)
+        try:
+            parsed = datetime(year, int(match.group(2)), int(match.group(3)))
+        except ValueError:
+            return False, "", "日期不合法：%s" % raw
+        return True, parsed.strftime("%Y-%m-%d"), ""
+    return False, "", "备注里没有日期：%s" % raw
+
+
+def cmd_map_expiry(argv: List[str]) -> int:
+    """把账号备注（name）里的日期写成 expires_at。
+
+    读 --from（App 备份或账号数组），写 --to（默认 C:/ilife798/accounts.json）。
+    目标文件不存在就按 --from 的账号新建；已存在则按 uid 更新到期日、只补空的 token。
+    """
+    global ANSI
+
+    parser = argparse.ArgumentParser(
+        prog="ilife798_menu.py map-expiry",
+        description="把备注里的日期写成账号的到期日（expires_at）",
+    )
+    parser.add_argument("--from", dest="src", required=True, help="来源：备份 JSON 或账号数组")
+    parser.add_argument("--to", dest="dst", default="C:/ilife798/accounts.json", help="目标账号数组文件")
+    parser.add_argument("--dry-run", action="store_true", help="只预览，不写文件")
+    parser.add_argument("--no-color", action="store_true")
+    args = parser.parse_args(argv)
+
+    ANSI = (not args.no_color) and enable_ansi()
+    src = normalize_path(args.src)
+    dst = normalize_path(args.dst)
+    if not os.path.exists(src):
+        print(c("找不到来源文件：%s" % src, "31"))
+        return 1
+
+    try:
+        source = read_entries_any(src)
+    except Exception as exc:
+        print(c("读取来源失败：%s" % exc, "31"))
+        return 1
+
+    target = read_entries(dst) if os.path.exists(dst) else []
+    by_uid = {str(item.get("uid") or ""): item for item in target if item.get("uid")}
+
+    rows = []
+    added = reused = parsed_ok = 0
+    for item in source:
+        uid = str(item.get("uid") or "").strip()
+        if not uid:
+            continue
+        name = str(item.get("name") or item.get("phone") or uid)
+        ok_date, date_value, note = parse_remark_date(name)
+        app_token = item.get("app_token") or item.get("appToken") or ""
+        mini_token = item.get("mini_token") or item.get("token") or ""
+        entry = by_uid.get(uid)
+        if entry is None:
+            entry = {"name": name, "uid": uid, "app_token": app_token, "mini_token": mini_token}
+            if item.get("phone"):
+                entry["phone"] = item["phone"]
+            target.append(entry)
+            by_uid[uid] = entry
+            added += 1
+        else:
+            if not entry.get("app_token"):
+                entry["app_token"] = app_token
+            if not entry.get("mini_token"):
+                entry["mini_token"] = mini_token
+            reused += 1
+        if ok_date:
+            entry[EXPIRY_FIELD] = date_value
+            parsed_ok += 1
+        rows.append((name, uid, date_value if ok_date else "—", note))
+
+    print(bold("备注日期 → 到期日") + c("  来源 %s" % os.path.basename(src), "90"))
+    rule("=")
+    for index, (name, uid, date_value, note) in enumerate(rows, start=1):
+        flag = c(date_value, "32") if date_value != "—" else c("跳过", "33")
+        print(" %2d %-14s %-12s %s %s" % (
+            index, name, (uid[:10] + "…") if len(uid) > 10 else uid, flag,
+            c(note, "90") if note else ""))
+    rule("=")
+    print("可写 %d 条（新增 %d / 已有 %d），解析出日期 %d 条" % (len(rows), added, reused, parsed_ok))
+
+    today = datetime.now().date()
+    past = [r[0] for r in rows if r[2] != "—" and datetime.strptime(r[2], "%Y-%m-%d").date() < today]
+    if past:
+        print(c("注意：%d 条日期已过去，写入后会被当作已到期清理：%s" % (len(past), "、".join(past)), "33"))
+
+    if args.dry_run:
+        print(c("[dry-run] 未写入 %s" % dst, "33"))
+        return 0
+    if not rows:
+        print(c("来源里没有带 uid 的账号", "31"))
+        return 1
+
+    save_entries(dst, target)
+    print("已写入 %s（%d 条）" % (c(dst, "36"), len(target)))
+    print(c("启动器/控制台把账号源指向这个文件即可；backup.json 保持原样不动。", "90"))
+    return 0
+
+
+# ---------------------------------------------------------------- login 子命令（登录即落盘）
+
+
+def _secrets() -> tuple:
+    gateway = os.environ.get("ILIFE798_API_GATEWAY") or os.environ.get("API_GATEWAY") or pc.DEFAULT_GATEWAY
+    app_salt = os.environ.get("ILIFE798_SIGN_SALT") or os.environ.get("SIGN_SALT") or pc.DEFAULT_APP_SALT
+    mini_salt = os.environ.get("ILIFE798_MINI_SIGN_SALT") or os.environ.get("MINI_SIGN_SALT") or pc.DEFAULT_MINI_SALT
+    return gateway, app_salt, mini_salt
+
+
+def mask_token(token: str) -> str:
+    if len(token) >= 12:
+        return "%s..%s(%d)" % (token[:4], token[-4:], len(token))
+    return "(短)" if token else "(空)"
+
+
+def login_channel(client, phone: str, is_mini: bool, label: str, target_path: str,
+                  name: str = "", key: str = "", graph: str = "", sms: str = "",
+                  png_path: str = "", interactive: bool = True, expires: str = "",
+                  runs: Optional[int] = None) -> tuple:
+    """一个通道的完整登录：拉图形码 → 发短信 → 收短信 → 登录 → 落盘。
+
+    两个通道各要一条独立短信（图形码也是各用各的），所以「两个都要」= 本函数跑两次，
+    不是拿一个码去换两个 token。任一通道失败只返回 (False, 原因)，不影响另一个继续。
+    """
+    png_path = png_path or os.path.join(
+        os.path.dirname(os.path.abspath(target_path)) or ".",
+        "captcha-%s.png" % ("mini" if is_mini else "app"),
+    )
+
+    if not key or not graph:
+        key = key or client.new_captcha_key()
+        try:
+            png = client.fetch_captcha(key)
+        except Exception as exc:
+            return False, "拉图形验证码失败：%s" % exc
+        try:
+            with open(png_path, "wb") as handle:
+                handle.write(png)
+            print("图形验证码：%s（%d 字节，captcha-key=%s）" % (
+                c(png_path, "36"), len(png), c(key, "33")))
+            if os.name == "nt":
+                try:
+                    os.startfile(png_path)
+                except Exception:
+                    pass
+        except Exception as exc:
+            return False, "验证码图片保存失败：%s" % exc
+        if not graph:
+            if not interactive:
+                return False, "需要 --graph-code（图形码）"
+            graph = ask("%s 看图输入图形码" % label, "")
+            if not graph:
+                return False, "没有输入图形码"
+
+    try:
+        resp = client.send_sms_code(phone, graph, key, is_mini)
+    except Exception as exc:
+        return False, "发送短信失败：%s" % exc
+    if resp.get("code") != pc.CODE_OK:
+        return False, "发送短信被拒：%s" % (resp.get("msg") or resp)
+    print(c("短信已发送到 %s" % phone, "90"))
+
+    if not sms:
+        if not interactive:
+            return False, "需要 --sms-code（短信码）"
+        sms = ask("%s 输入收到的短信码" % label, "")
+        if not sms:
+            return False, "没有输入短信码"
+
+    try:
+        result = client.login(phone, sms, is_mini)
+    except Exception as exc:
+        return False, "登录失败：%s" % exc
+
+    uid = str(result.get("uid") or "")
+    token = str(result.get("token") or "")
+    if not token:
+        return False, "登录返回空 token"
+    entries = read_entries(target_path)
+    action = upsert_entry(entries, name or phone, uid,
+                          "" if is_mini else token, token if is_mini else "",
+                          expires=expires, runs=runs)
+    save_entries(target_path, entries)
+    tail_parts = []
+    if runs is not None:
+        tail_parts.append("可跑 %d 轮" % runs)
+    tail_parts.append(("到期 %s" % expires) if expires else "不过期")
+    tail = " · ".join(tail_parts)
+    return True, "uid=%s  token=%s  %s · %s（共 %d 条）" % (
+        uid, mask_token(token), "新增" if action == "added" else "合并", tail, len(entries))
+
+
+def cmd_login(argv: List[str]) -> int:
+    """手机号验证码登录，成功后直接把 token 写进补充文件 —— 不用手抄。
+
+    --both 是「依次跑两次完整登录」，不是拿一个码换两个 token：
+      第 1 轮 App 1,1     拉图形码 → 发短信 → 输码 → 落盘 app_token
+      第 2 轮 小程序 1,5   再拉一次图形码 → 再发一条短信 → 输码 → 落盘 mini_token
+
+    交互终端里缺哪一步就现场问；非交互（管道/脚本）缺参数会直说缺哪一项。
+    """
+    global ANSI
+
+    parser = argparse.ArgumentParser(
+        prog="ilife798_menu.py login",
+        description="手机号验证码登录，并把拿到的 token 直接写进补充文件",
+    )
+    parser.add_argument("--file", default="C:/ilife798/extra.json", help="写入目标，默认 C:/ilife798/extra.json")
+    parser.add_argument("--phone", required=True)
+    parser.add_argument("--name", default="", help="显示名，默认用手机号")
+    parser.add_argument("--mini", action="store_true", help="走小程序积分通道 1,5（不加则走 App 通道 1,1）")
+    parser.add_argument("--both", action="store_true",
+                        help="依次登两个通道（各用自己的一条短信）：第 1 轮 App 1,1，第 2 轮 小程序 1,5")
+    parser.add_argument("--captcha-key", default="", help="第 1 轮图形码 key（不给则自动拉图）")
+    parser.add_argument("--graph-code", default="", help="第 1 轮图形验证码字符")
+    parser.add_argument("--sms-code", default="", help="第 1 轮短信验证码")
+    parser.add_argument("--captcha-key2", default="", help="第 2 轮图形码 key")
+    parser.add_argument("--graph-code2", default="", help="第 2 轮图形验证码字符")
+    parser.add_argument("--sms-code2", default="", help="第 2 轮短信验证码")
+    parser.add_argument("--runs", default="", help="可运行次数（如 5），每跑一次批量扣 1，扣完删除该账号")
+    parser.add_argument("--expires", default="",
+                        help="凭证到期日期（2026-12-31 / +30d / 空=不过期），到期后连同凭证一起删掉")
+    parser.add_argument("--no-color", action="store_true")
+    args = parser.parse_args(argv)
+
+    ANSI = (not args.no_color) and enable_ansi()
+    path = normalize_path(args.file)
+    gateway, app_salt, mini_salt = _secrets()
+    client = pc.Client(gateway, app_salt, mini_salt)
+    # 交互终端里缺参数就现场问；管道/脚本场景直接报缺哪一项
+    interactive = sys.stdin.isatty()
+
+    expires = (args.expires or "").strip()
+    runs: Optional[int] = None
+    if str(args.runs or "").strip():
+        try:
+            runs = int(str(args.runs).strip())
+        except ValueError:
+            print(c("--runs 要填整数，例如 --runs 5", "31"))
+            return 1
+        if runs <= 0:
+            print(c("--runs 要大于 0（不填表示不限）", "31"))
+            return 1
+    if expires:
+        ok_parse, normalized, note = parse_expiry(expires)
+        if not ok_parse:
+            print(c("到期日期没看懂：%s" % note, "31"))
+            return 1
+        expires = normalized
+        print(c("凭证到期：%s（%s），到期后自动删除该账号" % (expires, note), "33"))
+    if runs is None and not expires and interactive:
+        answer = ask("可运行次数（回车=不限；填数字如 5，也可填日期 2026-12-31 / +30d）", "")
+        if answer:
+            ok_parse, parsed_runs, parsed_expires, note = parse_quota(answer)
+            if ok_parse:
+                runs = parsed_runs
+                if parsed_expires:
+                    expires = parsed_expires
+                print(c("配额：%s" % note, "33"))
+            else:
+                print(c("没看懂：%s，本次按不限处理" % note, "33"))
+    if runs is not None:
+        print(c("配额：可跑 %d 轮（每跑一次批量扣 1，扣完删除该账号）" % runs, "33"))
+
+    if args.both:
+        channels = [
+            (False, "App 1,1", args.captcha_key, args.graph_code, args.sms_code),
+            (True, "小程序 1,5", args.captcha_key2, args.graph_code2, args.sms_code2),
+        ]
+    elif args.mini:
+        channels = [(True, "小程序 1,5", args.captcha_key, args.graph_code, args.sms_code)]
+    else:
+        channels = [(False, "App 1,1", args.captcha_key, args.graph_code, args.sms_code)]
+
+    results = []
+    for index, (is_mini, label, key, graph, sms) in enumerate(channels, start=1):
+        print()
+        print(bold("=== 第 %d/%d 轮：%s（%s）===" % (index, len(channels), label, args.phone)))
+        ok, detail = login_channel(
+            client, args.phone, is_mini, label, path, args.name,
+            key=key, graph=graph, sms=sms, interactive=interactive, expires=expires, runs=runs,
+        )
+        print("  %s  %s" % (c("成功", "32") if ok else c("失败", "33"), detail))
+        results.append((label, ok, detail))
+
+    succeeded = [item for item in results if item[1]]
+    print()
+    rule("=")
+    print(bold("=== 登录结果 ==="))
+    for label, ok, detail in results:
+        print("  %-12s %s  %s" % (label, c("成功", "32") if ok else c("失败", "33"), detail))
+    print("目标  : %s" % c(path, "36"))
+    if not succeeded:
+        print(c("%d 个通道都没拿到 token，检查图形码/短信码是否过期或填错。" % len(channels), "33"))
+        return 1
+    if len(succeeded) < len(channels):
+        print(c("只成功 %d/%d 个通道；重跑本命令补缺的通道即可（已成功的会按 uid 合并）。"
+                % (len(succeeded), len(channels)), "90"))
+    return 0
+
+
+# ---------------------------------------------------------------- 主循环
+
+
+def main(argv: List[str]) -> int:
+    global ANSI
+
+    if argv and argv[0] == "add":
+        return cmd_add(argv[1:])
+    if argv and argv[0] == "login":
+        return cmd_login(argv[1:])
+    if argv and argv[0] in ("map-expiry", "sync-expiry"):
+        return cmd_map_expiry(argv[1:])
+
+    parser = argparse.ArgumentParser(description="ILife798 批量任务控制台（交互式）")
+    parser.add_argument("--import-backup", help="App 导出的备份 JSON（也接受账号数组，自动识别）")
+    parser.add_argument("--accounts", help="accounts.json")
+    parser.add_argument("--config", default=DEFAULT_CONFIG, help="配置文件路径，默认 ~/.ilife798_menu.json")
+    parser.add_argument("--no-color", action="store_true", help="关闭 ANSI 颜色")
+    args = parser.parse_args(argv)
+
+    ANSI = (not args.no_color) and enable_ansi()
+    ctx = Ctx()
+    ctx.config_path = args.config
+    ctx.load_config()
+
+    # --import-backup / --accounts 只是入口名，实际按文件内容判断（load_source 会分辨）
+    if args.import_backup:
+        ctx.load_source(args.import_backup)
+    elif args.accounts:
+        ctx.load_source(args.accounts)
+    elif ctx.source_path and os.path.exists(ctx.source_path):
+        ctx.load_source(ctx.source_path)
+
+    if not ctx.accounts:
+        clear()
+        print(bold("=== ILife798 批量任务控制台 ==="))
+        print(c("还没有账号源。", "33"))
+        default = "/c/ilife798/backup.json" if os.path.exists("/c/ilife798/backup.json") else ""
+        raw = ask("账号源路径（备份 JSON 或 accounts.json）", default)
+        if raw:
+            ctx.load_source(raw)
+
+    while True:
+        try:
+            render(ctx)
+            command = input("选择> ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            ctx.save_config()
+            print("\n已退出。")
+            return 0
+
+        try:
+            if command in ("q", "quit", "exit"):
+                ctx.save_config()
+                print("已退出。配置存于 %s" % ctx.config_path)
+                return 0
+            if command == "":
+                continue
+            if command == "1":
+                choose_accounts(ctx)
+            elif command == "2":
+                ctx.mode = "sequential" if ctx.mode == "parallel" else "parallel"
+            elif command == "3":
+                set_workers(ctx)
+            elif command == "4":
+                set_max_rounds(ctx)
+            elif command == "5":
+                ctx.dry_run = not ctx.dry_run
+            elif command == "6":
+                ctx.report_enabled = True
+                edit_text(ctx, "report_dir", "报告目录")
+                raw_keep = ask("最多保留几份报告（0=不限）", str(ctx.reports_keep))
+                try:
+                    ctx.reports_keep = max(0, int(raw_keep))
+                except ValueError:
+                    pass
+            elif command == "7":
+                ctx.stop_enabled = not ctx.stop_enabled
+                if ctx.stop_enabled:
+                    edit_text(ctx, "stop_path", "停止文件路径")
+            elif command == "8":
+                change_source(ctx)
+            elif command == "9":
+                preview_command(ctx)
+            elif command in ("r", "run"):
+                do_run(ctx)
+            else:
+                print(c("没有这个选项：%s" % command, "33"))
+                time.sleep(0.8)
+        except KeyboardInterrupt:
+            print(c("\n（已取消当前操作）", "33"))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
