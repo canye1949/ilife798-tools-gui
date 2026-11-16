@@ -34,6 +34,7 @@ if _HERE not in sys.path:
 import ilife798_pc as pc  # noqa: E402
 import ilife798_quota as quota  # noqa: E402
 import ilife798_reports as reports  # noqa: E402
+import ilife798_store as store  # noqa: E402
 from ilife798_quota import (  # noqa: E402
     EXPIRY_FIELD,
     RUNS_FIELD,
@@ -649,60 +650,27 @@ def do_run(ctx: Ctx) -> None:
 
 
 def read_entries(path: str) -> List[Dict[str, object]]:
-    if not os.path.exists(path):
-        return []
+    """读账号数组；规则在 ilife798_store，这里只负责把错误翻成中文提示。"""
     try:
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
+        return store.read_entries(path)
+    except ValueError as exc:
+        print(c("现有文件不是有效账号数组，先修好再录：%s（%s）" % (path, exc), "31"))
+        raise SystemExit(1)
     except Exception as exc:
         print(c("现有文件不是有效 JSON，先修好再录：%s（%s）" % (path, exc), "31"))
         raise SystemExit(1)
-    if isinstance(data, dict) and isinstance(data.get("accounts"), list):
-        data = data["accounts"]
-    if not isinstance(data, list):
-        print(c("现有文件不是账号数组：%s" % path, "31"))
-        raise SystemExit(1)
-    return [dict(item) for item in data if isinstance(item, dict)]
 
 
 def upsert_entry(entries: List[Dict[str, object]], name: str, uid: str, app_token: str,
-                 mini_token: str, expires: str = "", runs: Optional[int] = None) -> str:
-    """同 uid 只补空字段（不覆盖已有 token），新 uid 追加。返回 added / merged。
+                 mini_token: str, expires: str = "", runs: Optional[int] = None,
+                 overwrite: bool = False) -> str:
+    """同 uid 合并、新 uid 追加。规则详见 ilife798_store.upsert_entry。
 
-    expires 非空时写入/刷新到期日期；runs 非 None 时写入可运行次数；
-    两个参数都只在新值有效时覆盖，传空/None 不动已有值。
+    overwrite=False（录入路径）：只补空字段，不覆盖已有 token。
+    overwrite=True（登录路径）：新 token 直接覆盖，重新登录就是为了换掉过期的那个。
     """
-    uid = (uid or "").strip()
-    app_token = (app_token or "").strip()
-    mini_token = (mini_token or "").strip()
-    name = (name or "").strip()
-    expires = (expires or "").strip()
-    if uid:
-        for entry in entries:
-            if str(entry.get("uid") or "") == uid:
-                if app_token and not entry.get("app_token"):
-                    entry["app_token"] = app_token
-                if mini_token and not entry.get("mini_token"):
-                    entry["mini_token"] = mini_token
-                if name and not entry.get("name"):
-                    entry["name"] = name
-                if expires:
-                    entry[EXPIRY_FIELD] = expires
-                if runs is not None:
-                    entry[RUNS_FIELD] = runs
-                return "merged"
-    record = {
-        "name": name or uid,
-        "uid": uid,
-        "app_token": app_token,
-        "mini_token": mini_token,
-    }
-    if expires:
-        record[EXPIRY_FIELD] = expires
-    if runs is not None:
-        record[RUNS_FIELD] = runs
-    entries.append(record)
-    return "added"
+    return store.upsert_entry(entries, name, uid, app_token, mini_token,
+                              expires=expires, runs=runs, overwrite=overwrite)
 
 
 def warn_shape(uid: str, app_token: str, mini_token: str) -> None:
@@ -717,16 +685,8 @@ def warn_shape(uid: str, app_token: str, mini_token: str) -> None:
 
 
 def save_entries(path: str, entries: List[Dict[str, object]]) -> None:
-    parent = os.path.dirname(os.path.abspath(path))
-    if parent and not os.path.isdir(parent):
-        os.makedirs(parent, exist_ok=True)
-    if os.path.exists(path):
-        try:
-            shutil.copyfile(path, path + ".bak")
-        except Exception:
-            pass
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(entries, handle, ensure_ascii=False, indent=2)
+    """原子写数组（写前留 .bak）。规则在 ilife798_store。"""
+    store.save_entries(path, entries)
 
 
 def cmd_add(argv: List[str]) -> int:
@@ -734,9 +694,10 @@ def cmd_add(argv: List[str]) -> int:
 
     parser = argparse.ArgumentParser(
         prog="ilife798_menu.py add",
-        description="把账号录进补充文件（同 uid 自动合并补 token，不覆盖已有值）",
+        description="把账号录进账号库（同 uid 自动合并补 token，不覆盖已有值）",
     )
-    parser.add_argument("--file", default="C:/ilife798/extra.json", help="目标文件，默认 C:/ilife798/extra.json")
+    parser.add_argument("--file", default=None,
+                        help="目标文件，默认 %s（账号库本身）" % store.DEFAULT_ACCOUNT_FILE)
     parser.add_argument("--name", default="")
     parser.add_argument("--uid", default="")
     parser.add_argument("--app-token", dest="app_token", default="", help="App 通道 token（1,1）")
@@ -748,7 +709,7 @@ def cmd_add(argv: List[str]) -> int:
     args = parser.parse_args(argv)
 
     ANSI = (not args.no_color) and enable_ansi()
-    path = normalize_path(args.file)
+    path = normalize_path(args.file or store.DEFAULT_ACCOUNT_FILE)
     entries = read_entries(path)
 
     print(bold("=== 录入账号 → %s ===" % path))
@@ -962,6 +923,69 @@ def cmd_map_expiry(argv: List[str]) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- delete 子命令（按 uid/名字/手机号删账号）
+
+
+def cmd_delete(argv: List[str]) -> int:
+    """删账号：--uid / --name / --phone 任给一个，删掉的条目连同 token 一起消失。
+
+    默认先预览再问一次；--yes 用于脚本/非交互，不确认直接删；--dry-run 只预览。
+    写之前 ilife798_store 会自动留 .bak，删错了可以从 .bak 恢复。
+    """
+    global ANSI
+
+    parser = argparse.ArgumentParser(
+        prog="ilife798_menu.py delete",
+        description="从账号库删除账号（凭证一起删，写前自动留 .bak）",
+    )
+    parser.add_argument("--file", default=None,
+                        help="账号文件，默认 %s（账号库本身）" % store.DEFAULT_ACCOUNT_FILE)
+    parser.add_argument("--uid", default="", help="按 uid 删")
+    parser.add_argument("--name", default="", help="按显示名删（支持包含匹配）")
+    parser.add_argument("--phone", default="", help="按手机号删（支持包含匹配）")
+    parser.add_argument("--yes", action="store_true", help="不确认直接删（脚本用）")
+    parser.add_argument("--dry-run", action="store_true", help="只预览，不写文件")
+    parser.add_argument("--no-color", action="store_true")
+    args = parser.parse_args(argv)
+
+    ANSI = (not args.no_color) and enable_ansi()
+    path = normalize_path(args.file or store.DEFAULT_ACCOUNT_FILE)
+    key = (args.uid or args.name or args.phone or "").strip()
+    if not key:
+        print(c("要给 --uid / --name / --phone 里的一个", "31"))
+        return 1
+    if not os.path.exists(path):
+        print(c("账号文件不存在：%s" % path, "31"))
+        return 1
+
+    preview = store.delete_entries(path, key, dry_run=True)
+    if not preview["removed"]:
+        print(c("没有匹配到账号：%s（文件 %s 未改动）" % (key, path), "33"))
+        return 1
+
+    print(bold("=== 删除账号 ===") + c("  文件 %s" % path, "90"))
+    rule("=")
+    for name, uid in zip(preview["matched"], preview["uids"]):
+        print("  %-16s %s" % (name, (uid[:10] + "…") if len(uid) > 10 else (uid or "-")))
+    rule("=")
+    print("将删除 %d 条，剩 %d 条；token 一起消失。" % (preview["removed"], preview["kept"]))
+    if args.dry_run:
+        print(c("[dry-run] 未写入 %s" % path, "33"))
+        return 0
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print(c("非交互环境请加 --yes 确认删除", "31"))
+            return 1
+        if input("确认删除？y/n [n]> ").strip().lower() not in ("y", "yes", "是"):
+            print(c("已取消，文件未改动。", "90"))
+            return 0
+
+    result = store.delete_entries(path, key, dry_run=False)
+    print(c("已删除 %d 条：%s" % (result["removed"], "、".join(result["matched"])), "31"))
+    print("文件 %s 现有 %d 条（旧文件留了 .bak）" % (c(path, "36"), result["kept"]))
+    return 0
+
+
 # ---------------------------------------------------------------- login 子命令（登录即落盘）
 
 
@@ -973,9 +997,10 @@ def _secrets() -> tuple:
 
 
 def mask_token(token: str) -> str:
-    if len(token) >= 12:
-        return "%s..%s(%d)" % (token[:4], token[-4:], len(token))
-    return "(短)" if token else "(空)"
+    return store.mask_token(token)
+
+
+
 
 
 def login_channel(client, phone: str, is_mini: bool, label: str, target_path: str,
@@ -1042,21 +1067,23 @@ def login_channel(client, phone: str, is_mini: bool, label: str, target_path: st
     if not token:
         return False, "登录返回空 token"
     entries = read_entries(target_path)
+    # 登录一律覆盖：重新登录通常就是因为旧 token 失效了，留着旧值只会让跑批一直报会话过期
     action = upsert_entry(entries, name or phone, uid,
                           "" if is_mini else token, token if is_mini else "",
-                          expires=expires, runs=runs)
+                          expires=expires, runs=runs, overwrite=True)
     save_entries(target_path, entries)
     tail_parts = []
     if runs is not None:
         tail_parts.append("可跑 %d 轮" % runs)
     tail_parts.append(("到期 %s" % expires) if expires else "不过期")
     tail = " · ".join(tail_parts)
+    action_text = {"added": "新增", "merged": "合并", "updated": "覆盖旧 token"}.get(action, action)
     return True, "uid=%s  token=%s  %s · %s（共 %d 条）" % (
-        uid, mask_token(token), "新增" if action == "added" else "合并", tail, len(entries))
+        uid, mask_token(token), action_text, tail, len(entries))
 
 
 def cmd_login(argv: List[str]) -> int:
-    """手机号验证码登录，成功后直接把 token 写进补充文件 —— 不用手抄。
+    """手机号验证码登录，成功后直接把 token 写进账号库 —— 不用手抄。
 
     --both 是「依次跑两次完整登录」，不是拿一个码换两个 token：
       第 1 轮 App 1,1     拉图形码 → 发短信 → 输码 → 落盘 app_token
@@ -1068,9 +1095,10 @@ def cmd_login(argv: List[str]) -> int:
 
     parser = argparse.ArgumentParser(
         prog="ilife798_menu.py login",
-        description="手机号验证码登录，并把拿到的 token 直接写进补充文件",
+        description="手机号验证码登录，并把拿到的 token 直接写进账号库",
     )
-    parser.add_argument("--file", default="C:/ilife798/extra.json", help="写入目标，默认 C:/ilife798/extra.json")
+    parser.add_argument("--file", default=None,
+                        help="写入目标，默认 %s（账号库本身）" % store.DEFAULT_ACCOUNT_FILE)
     parser.add_argument("--phone", required=True)
     parser.add_argument("--name", default="", help="显示名，默认用手机号")
     parser.add_argument("--mini", action="store_true", help="走小程序积分通道 1,5（不加则走 App 通道 1,1）")
@@ -1089,7 +1117,7 @@ def cmd_login(argv: List[str]) -> int:
     args = parser.parse_args(argv)
 
     ANSI = (not args.no_color) and enable_ansi()
-    path = normalize_path(args.file)
+    path = normalize_path(args.file or store.DEFAULT_ACCOUNT_FILE)
     gateway, app_salt, mini_salt = _secrets()
     client = pc.Client(gateway, app_salt, mini_salt)
     # 交互终端里缺参数就现场问；管道/脚本场景直接报缺哪一项
@@ -1176,6 +1204,8 @@ def main(argv: List[str]) -> int:
         return cmd_login(argv[1:])
     if argv and argv[0] in ("map-expiry", "sync-expiry"):
         return cmd_map_expiry(argv[1:])
+    if argv and argv[0] in ("delete", "remove", "rm"):
+        return cmd_delete(argv[1:])
 
     parser = argparse.ArgumentParser(description="ILife798 批量任务控制台（交互式）")
     parser.add_argument("--import-backup", help="App 导出的备份 JSON（也接受账号数组，自动识别）")

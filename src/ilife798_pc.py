@@ -114,6 +114,18 @@ def current_weekday():
     return datetime.now().isoweekday()
 
 
+def token_pairs(account):
+    """账号可用的 (token, is_app) 列表；App 通道优先，重复 token 只留一份。"""
+    pairs = []
+    app_token = str((account or {}).get("app_token") or "")
+    mini_token = str((account or {}).get("mini_token") or "")
+    if app_token:
+        pairs.append((app_token, True))
+    if mini_token and mini_token != app_token:
+        pairs.append((mini_token, False))
+    return pairs
+
+
 def week_start_ms(now_ms):
     now = datetime.fromtimestamp(now_ms / 1000.0)
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -424,11 +436,7 @@ def merge_missions(per_channel):
 def run_account(client, account, args):
     name = account.get("name") or account.get("uid") or "账号"
     uid = account.get("uid") or ""
-    tokens = []
-    if account.get("app_token"):
-        tokens.append((account["app_token"], True))
-    if account.get("mini_token"):
-        tokens.append((account["mini_token"], False))
+    tokens = token_pairs(account)
     if not tokens:
         log("%s 没有可用 token，跳过" % name)
         return {"name": name, "gained": 0, "message": "没有可用 token"}
@@ -651,11 +659,57 @@ def cmd_login(args):
         return 0
 
     result = client.login(args.phone, args.sms_code, args.mini)
-    print("通道：%s" % ("小程序 1,5" if args.mini else "App 1,1"))
+    channel = "小程序 1,5" if args.mini else "App 1,1"
+    print("通道：%s" % channel)
     print("uid   = %s" % result["uid"])
     print("stype = %s" % result.get("stype"))
     print("token = %s" % result["token"])
-    print("\n写进 accounts.json 的 %s 字段。" % ("mini_token" if args.mini else "app_token"))
+
+    if args.no_save:
+        print("\n--no-save：没有写文件。要保留请加 --file，或把上面的 token 手工填进账号文件。")
+        return 0
+
+    try:
+        import ilife798_store as store
+    except Exception as exc:  # 独立跑单文件时也不该因为少个模块就丢掉 token
+        print("\n[警告] 账号文件模块不可用（%s），token 只打印不落盘。" % exc)
+        return 0
+
+    path = store.DEFAULT_ACCOUNT_FILE if not args.file else args.file
+    if os.name == "nt" and len(path) > 2 and path[0] in "\\/" and path[2] in "\\/":
+        path = "%s:/%s" % (path[1].upper(), path[3:].replace("\\", "/"))
+    path = os.path.normpath(path)
+    try:
+        entries = store.read_entries(path)
+    except Exception as exc:
+        print("\n[错误] 读不了 %s：%s（token 未保存）" % (path, exc))
+        return 1
+    before = store.find_entry(entries, result["uid"])
+    action = store.upsert_entry(
+        entries,
+        args.name or args.phone,
+        result["uid"],
+        "" if args.mini else result["token"],
+        result["token"] if args.mini else "",
+        expires=getattr(args, "expires", "") or "",
+        overwrite=True,
+    )
+    try:
+        saved = store.save_entries(path, entries)
+    except Exception as exc:
+        print("\n[错误] 写入 %s 失败：%s（token 未保存）" % (path, exc))
+        return 1
+    label = {"added": "新增", "merged": "合并", "updated": "覆盖旧 token"}.get(action, action)
+    print("\n已写入 %s（%s，%d 条）：%s 的 %s = %s"
+          % (saved, label, len(entries), result["uid"],
+             "mini_token" if args.mini else "app_token", store.mask_token(result["token"])))
+    if before and not args.mini and before.get("app_token") and before.get("app_token") != result["token"]:
+        print("（旧的 app_token 已被新值替换）")
+    if before and args.mini and before.get("mini_token") and before.get("mini_token") != result["token"]:
+        print("（旧的 mini_token 已被新值替换）")
+    print("跑批时加上这个文件即可：--source %s" % saved.replace("\\", "/"))
+    if os.path.normcase(os.path.abspath(saved)) != os.path.normcase(os.path.abspath(store.DEFAULT_ACCOUNT_FILE)):
+        print("（提示：默认写的是账号库 %s，这次因为 --file 写了别处）" % store.DEFAULT_ACCOUNT_FILE.replace("\\", "/"))
     return 0
 
 
@@ -819,6 +873,10 @@ def main(argv):
     s1.add_argument("--captcha-save", help="图形验证码保存路径，默认 captcha.png")
     s1.add_argument("--sms-code", help="收到的短信验证码")
     s1.add_argument("--mini", action="store_true", help="走小程序通道 1,5（积分登录）")
+    s1.add_argument("--file", default="", help="登录成功后写入的账号文件，默认 C:/ilife798/accounts.json（账号库）")
+    s1.add_argument("--name", default="", help="账号显示名，默认用手机号")
+    s1.add_argument("--expires", default="", help="凭证到期日（2026-12-31 / +30d），到期自动删除")
+    s1.add_argument("--no-save", action="store_true", help="只打印 token，不写文件")
     s1.set_defaults(func=cmd_login)
 
     s3 = sub.add_parser("probe", help="自检网关/盐/token 是否可用")

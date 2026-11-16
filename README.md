@@ -1,116 +1,213 @@
-# ilife798-tools
+# ilife798-pc
 
-ILife798 积分任务的 PC 端工具集：纯 Python 标准库，无第三方依赖，Python 3.8+。
+ILife798 App「积分任务」链路的 PC 移植版：纯 Python 标准库，无第三方依赖，跑在 Python 3.8+（CI 用 3.11）。
+不包含设备控制，只保留 **登录 → 拉任务 → 每日签到 → 逐轮执行 → 到账核验**。
 
-把 Android 端的「积分任务」链路搬到 PC：登录、签到、逐任务多轮执行、到账核验，
-并加上多账号并发、配额管理、报告归档、交互式控制台。
+配套的 GitHub Actions 工作流已经把「每天定时跑一遍」和「离线测试」都接好了。
 
 ## 目录
 
-| 文件 | 作用 |
+| 路径 | 说明 |
 |---|---|
-| `tools/ilife798_pc.py` | 协议层 + 单账号执行（签名、HTTP、任务列表解析、限流） |
-| `tools/ilife798_batch.py` | 多账号并行/串行跑批内核；CLI 入口 |
-| `tools/ilife798_quota.py` | 账号配额：可运行次数 `runs_left` 与到期日 `expires_at` |
-| `tools/ilife798_reports.py` | 报告归档：固定目录 + 保留份数上限 |
-| `tools/ilife798_menu.py` | 交互式控制台（选账号 / 调参 / 预览命令） |
-| `tools/ilife798_launch.py` | 统一启动器：所有入口一张菜单 |
-| `tools/accounts.example.json` | 账号配置模板 |
-| `tools/extra.example.json` | 补充账号模板 |
+| `src/ilife798_pc.py` | 主程序：签名协议、登录、任务合并、签到、跑任务、到账核验 |
+| `src/ilife798_batch.py` | 多账号批量：账号级并发 / 串行、停止、限额、报告 |
+| `src/ilife798_quota.py` | 账号配额：可运行次数 `runs_left` 与到期日 `expires_at` |
+| `src/ilife798_store.py` | 账号文件读写：按 uid 合并 / 覆盖 token、原子落盘、写前留 `.bak` |
+| `src/ilife798_reports.py` | 报告落盘与保留份数 |
+| `src/ilife798_balance.py` | 积分余额增长检查：基线落盘 + 与上次对比，判定 UP / SAME / DOWN |
+| `src/ilife798_menu.py` | 交互式控制台（本机用） |
+| `src/ilife798_launch.py` | 统一启动器（本机用，Windows 友好） |
+| `src/accounts.example.json` | 账号配置模板 |
+| `tests/` | 离线测试：单元、mock 端到端、多账号并发、配额、登录轮次、余额增长 |
+| `.github/workflows/ilife798.yml` | GitHub Actions：push/PR 跑测试，定时/手动跑任务 |
 
-## 快速开始
-
-```bash
-cd tools
-
-# 1. 离线自检（不联网，26 项）
-python ilife798_batch.py selftest
-
-# 2. 准备账号（二选一）
-cp accounts.example.json accounts.json     # 手工填 uid + token
-python ilife798_menu.py login --phone 138... --both   # 手机号登录，token 自动落盘
-
-# 3. dry-run 看计划
-python ilife798_batch.py run --source accounts.json --workers 3 --dry-run
-
-# 4. 真跑
-python ilife798_batch.py run --source accounts.json --workers 3
-```
-
-或者用统一启动器：
+## 本地跑
 
 ```bash
-python ilife798_launch.py
+python src/ilife798_pc.py selftest     # 签名/限流离线校验
+python src/ilife798_batch.py selftest  # 批量逻辑离线校验
+
+python src/ilife798_batch.py run --source accounts.json --workers 3 --dry-run
+bash tests/run_tests.sh                # 与 CI 完全一致的测试入口（自己设 PYTHONPATH=src）
 ```
 
-## 账号格式
+`accounts.json` 形如：
 
 ```json
 [
-  {
-    "name": "账号A",
-    "uid": "652663612",
-    "app_token": "ApplicationType 1,1 通道 token",
-    "mini_token": "ApplicationType 1,5 通道 token，可留空",
-    "runs_left": 30,
-    "expires_at": "2026-12-31"
-  }
+  {"name": "账号A", "uid": "652663612", "app_token": "…", "mini_token": "…"},
+  {"name": "账号B", "uid": "652663613", "app_token": "", "mini_token": "…", "runs_left": 5, "expires_at": "2026-12-31"}
 ]
 ```
 
-- `uid` 必填（签名要用后 8 位）
-- `app_token` / `mini_token` 至少一个，两个都填则双通道任务取并集
-- `runs_left` 可选：还能跑几轮，每跑一次批量扣 1，扣完自动删账号
-- `expires_at` 可选：到期当天 23:59:59 后自动删账号
+`runs_left` 每跑一轮扣 1，扣到 0 自动删除该账号；`expires_at` 到期同样删除。两字段都可省略。
 
-也支持直接吃 App 导出的备份 JSON（`--import-backup`），或用 `--source` 让它自动识别。
-
-## 常用参数
+## 手机号登录（自动保存 token）
 
 ```bash
---source PATH,...        # 账号源，自动识别备份/数组，可逗号分隔多个
---workers N              # 账号级并发，默认 3
---mode sequential        # 串行执行（对齐 App 内按钮行为）
---dry-run                # 只读任务列表，不发 score-send
---max-rounds N           # 单任务最多执行轮次，0 不限
---reports-dir DIR        # 报告目录，默认 C:/ilife798/reports
---reports-keep N         # 报告保留份数，默认 30，0 不限
---stop-file PATH         # 出现该文件即停止
---names uid1,uid2        # 只跑指定账号（用 uid，别用重名的备注）
+# App 通道 1,1
+python src/ilife798_pc.py login --phone 13800000000
+
+# 小程序通道 1,5
+python src/ilife798_pc.py login --phone 13800000000 --mini
+
+# 只打印、不写文件
+python src/ilife798_pc.py login --phone 13800000000 --no-save
 ```
 
-## 设计要点
+第一次不带 `--sms-code` 会先把图形验证码存成 `captcha.png` 并打印 `captcha-key`，看图后带上
+`--captcha-key`/`--graph-code`/`--sms-code` 再跑一次。
 
-- **并发单位只能是账号**：服务端 `-98` 频控、30 秒签名时间桶、`acc-score` 账号级累计积分，
-  同一账号内并发会互相抢配额并把增量核验算错。不同账号 token 互不相干，按账号并发才安全。
-- **每账号独立 Client**：限流器必须按 token 独立，共用会让并行账号互相排队并产生写竞争。
-- **默认并发 3**：服务端对同一出口 IP 也做频控，开更高只会在 `-98` 上退化成串行。
-- **配额与到期**：次数用完或到期后，启动器启动时 / 控制台加载时自动跳过并清理凭证。
-- **App 备份永不改写**：只对顶层是数组的 `accounts.json` / `extra.json` 扣次数、写到到期日。
+**登录成功后 token 会直接写进账号库**（默认 `C:/ilife798/accounts.json`，可用 `--file` 改）：
 
-## 启动方式
+- 新 uid 追加一条；同 uid 用新 token **覆盖旧的**（重新登录通常就是因为旧 token 过期了），
+  日志里会显示「覆盖旧 token」，另一通道的 token 保持不变；
+- 写文件前把旧文件复制成 `.bak`，写入用 `.tmp` + `os.replace`，中途被杀不会留下半个 JSON；
+- 账号文件不是合法 JSON 时报错退出（退出码 1）并保留原文件，不会静默丢掉 token；
+- 交互式菜单 `[5] 登录账号` 走的是同一套写入规则（`ilife798_store.py`），两边行为一致；
+  登录完会回读文件确认 token 真的落盘，并自动刷新账号源。
 
-仓库里有三个入口，Windows 用户可直接双击：
+### 启动器（本机一键入口）
 
-| 文件 | 作用 |
+`C:\ilife798\run.bat` 双击进菜单，登录与余额检查都已集成：
+
+| 菜单项 | 说明 |
 |---|---|
-| `run.bat` | 统一启动器（所有功能一张菜单）—— 双击即用 |
-| `run-menu.bat` | 直接进入批量任务控制台 |
-| `tools/ilife798_launch.py` | 启动器的本体，跨平台 |
+| `[5] 登录账号` | 手机号登录，token **自动写进 `accounts.json`**（同 uid 覆盖旧值），完成后回读确认 |
+| `[2] 快速跑批` | 跑完会提示「余额基线已更新，回菜单按 [b] 查看本轮到账」 |
+| `[b] 余额增长` | 子菜单：检查对比 / 要求增长 / 只读查看 / 清空基线 |
+| `[d] 删除账号` | 按序号删掉一个号（token 一起删，删前确认，旧文件留 `.bak`） |
 
-`run.bat` / `run-menu.bat` 用 `%~dp0` 定位自己旁边的 `tools/` 目录，
-不含任何绝对路径，整个仓库放在哪里都能跑。
+登录/录入都直接写账号库 `accounts.json`，它本身就是跑批的账号源，所以登录完不用再改配置。
+`detect_source()` 还会把老版本的 `extra.json` 当历史数据并入，升级前登录的号不会丢。
 
-账号文件路径约定（可改 `tools/ilife798_reports.py` 与启动器里的常量）：
+## 删除账号
 
-- 账号库：`C:/ilife798/accounts.json`
-- 报告目录：`C:/ilife798/reports`
+三种删法共用一套规则（`ilife798_store.delete_entries`）：命中的条目连同 `app_token` / `mini_token`
+一起消失，写文件前自动把旧文件复制成 `.bak`，删错了直接把 `.bak` 改回原名即可。
 
-## 安全
+```bash
+# 交互：启动器菜单按 [d]，列出所有号 → 选序号 → 确认
+# 命令行：按 uid / 名字 / 手机号删（名字和手机号支持包含匹配）
+python src/ilife798_menu.py delete --uid 1573e2fceec06000 --yes
+python src/ilife798_menu.py delete --name 17386691470 --yes
+python src/ilife798_menu.py delete --phone 1380000 --dry-run   # 先预览，不写文件
+```
 
-**不要提交含真实 token 的文件。** 仓库已通过 `.gitignore` 排除 `accounts.json`、`extra.json`、
-`*.bak`、`reports/`、`captcha-*.png`。只把 `*.example.json` 入库。
+- 不带 `--yes` 时先打印命中的账号再问一次；非交互（管道/脚本）缺 `--yes` 会拒绝执行，防止误删；
+- `--dry-run` 只算不写，适合先看清楚会删哪几条；
+- 启动器 `[d]` 只处理普通数组格式的账号文件，App 备份 `backup.json`（对象格式）永远不改写。
 
-## 许可
+## 积分余额增长检查
 
-仅供个人学习与自用。
+批量跑批自带的「到账核验」只看「本轮开始 → 本轮结束」，进程退出就没了。这个功能把每个账号的
+`totalScore` 落成基线文件（默认 `C:/ilife798/balance-state.json`），下次检查时比较同一通道的增量，
+所以能回答跑批回答不了的问题：**昨天的任务到底有没有真的到账。**
+
+```bash
+# 看一眼各账号比上次多了多少（不跑任务、不发任何写请求）
+python src/ilife798_batch.py check-balance --source accounts.json
+
+# 要求每个账号都必须增长：没增长退出码 2，查询失败退出码 1（可以塞进脚本里当断言）
+python src/ilife798_batch.py check-balance --source accounts.json --expect-gain
+
+# 刚跑完任务，服务端可能还没结算：最多查 3 次，每次间隔 60 秒
+python src/ilife798_batch.py check-balance --source accounts.json --expect-gain \
+    --wait-attempts 3 --wait-interval 60000
+
+# 其他开关：--no-state 只读不写基线 / --reset 清空基线 / --json out.json 输出机器可读结果
+```
+
+输出示例：
+
+```
+===== 余额检查 =====
+账号  通道  当前余额  上次  增量  状态      备注
+----  ----  --------  ----  ----  --------  ----
+甲    app   545       500   +45   增长
+乙    app   335       300   +35   增长
+丙    mini  200       200   +0    未变
+共 3 个账号：增长 2 · 未变 1 · 下降 0 · 首次基线 0 · 失败 0，合计 +80 分
+```
+
+状态含义：
+
+| 状态 | 含义 |
+|---|---|
+| `UP` | 比上次增长，给出增量 |
+| `SAME` | 没变：任务没跑成，或服务端还没结算 |
+| `DOWN` | 下降：被扣分，或换了通道导致口径不同 |
+| `NEW` | 首次记录 / 上次通道与本次不同（两条通道的 total 不能互相减） |
+| `ERROR` | 查询失败（token 过期、网关不通），**保留上次基线**不被一次抖动冲掉 |
+
+另外：
+
+- 跑批成功后会自动把每个账号跑完时的余额写回基线（`--no-balance-state` 可关闭，`--dry-run` 不写），
+  所以「跑任务 → 下次 check-balance」天然连成一条链。
+- 基线写入是原子替换（`.tmp` + `os.replace`），中途被杀不会留下半个 JSON。
+- 启动器菜单 `[b] 余额增长` 是同一功能的交互入口，进去可选：检查对比 / 要求增长 /
+  只读查看 / 清空基线，跑批前后都能直接用。
+
+## 部署到 GitHub Actions
+
+### 1. 建一个私有仓库并推送
+
+```bash
+cd <这个目录>
+git init -b main
+git add .
+git commit -m "ilife798 PC 积分任务脚本 + Actions"
+gh auth login                                  # 首次需要
+gh repo create ilife798-pc --private --source=. --remote=origin --push
+```
+
+已经有仓库的话：
+
+```bash
+git remote add origin git@github.com:<你>/ilife798-pc.git
+git push -u origin main
+```
+
+### 2. 配置 Secrets
+
+仓库 **Settings → Secrets and variables → Actions → New repository secret**：
+
+| Secret | 必填 | 说明 |
+|---|---|---|
+| `ILIFE798_ACCOUNTS` | ✅ | `accounts.json` 的**完整内容**（账号数组 JSON）。工作流会写到 runner 的临时文件里再跑，不落仓库 |
+| `ILIFE798_API_GATEWAY` | ❌ | 覆盖内置网关 |
+| `ILIFE798_SIGN_SALT` | ❌ | 覆盖 App 通道盐（1,1） |
+| `ILIFE798_MINI_SIGN_SALT` | ❌ | 覆盖小程序通道盐（1,5） |
+
+命令行等价：
+
+```bash
+gh secret set ILIFE798_ACCOUNTS < accounts.json
+```
+
+### 3. 触发
+
+- **定时**：默认每天 UTC 00:17（北京时间 08:17）跑一次，见 `.github/workflows/ilife798.yml` 里的 `cron`。改时间就改这一行。
+- **手动**：Actions → `ilife798-pc` → Run workflow，可填 `dry_run` / `workers` / `names` / `max_rounds`。
+- **测试**：push 或 PR 改动 `*.py`、`tests/**`、workflow 时只跑离线测试，不发任何写请求。
+
+每次运行结束会：
+
+- 在 job summary 里贴出每个账号的结果与合计得分；
+- 把 `reports/*.json` 作为 artifact 上传（保留 30 天）。
+
+## 注意事项
+
+- **私有仓库的定时任务会消耗 Actions 分钟数**，时长主要取决于任务条数与 30 秒节奏（`MISSION_INTERVAL_MS`），一次完整跑批可能几十分钟；job 设了 `timeout-minutes: 120`。
+- GitHub 的 `schedule` 在高峰期可能延迟几分钟到几十分钟，且**仓库连续 60 天无提交会被自动停用**定时任务，需要在 Actions 页面点一下重新启用。
+- 账号凭证只放 Secret，**不要**把 `accounts.json` / `backup.json`（以及老版本的 `extra.json`）提交进仓库（`.gitignore` 已挡住）。
+- 脚本里内置了网关地址和签名盐（从官方 release 产物还原）。若要公开仓库，请自行决定是否接受这些值被公开，或用 Secrets 覆盖。
+- 中国大陆到网关的网络在 GitHub 托管 runner 上可能较慢或偶发失败，脚本对 `-98` 限流有退避、对查询有重试；连续失败请先本地 `python src/ilife798_pc.py probe` 验证网关连通。
+
+## 免责声明
+
+仅供个人学习与自用，请遵守目标服务的使用条款；因使用本脚本产生的任何后果由使用者自行承担。
+
+## License
+
+MIT

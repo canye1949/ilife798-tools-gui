@@ -1,0 +1,164 @@
+name: ilife798-pc
+
+# 触发方式：
+#   1) 每天定时自动跑一遍积分任务
+#   2) Actions 页面手动触发（可改 dry-run / 并发 / 只跑某几个账号）
+#   3) push / PR 时只跑离线测试，不真的跑任务
+on:
+  schedule:
+    - cron: "17 0 * * *" # UTC 00:17 = 北京时间 08:17
+  push:
+    branches: [main]
+    paths:
+      - "**/*.py"
+      - "tests/**"
+      - ".github/workflows/**"
+  pull_request:
+    paths:
+      - "**/*.py"
+      - "tests/**"
+      - ".github/workflows/**"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "只打印计划，不发 score-send"
+        type: boolean
+        default: false
+      workers:
+        description: "账号级并发数"
+        type: string
+        default: "3"
+      names:
+        description: "只跑指定账号（名字或 uid，逗号分隔；留空=全部）"
+        type: string
+        default: ""
+      max_rounds:
+        description: "单任务最多执行轮次（0=不限）"
+        type: string
+        default: "0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ilife798-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ---------------------------------------------------------------- 离线测试
+  test:
+    name: 离线测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 语法编译检查
+        run: python -m compileall -q src tests
+
+      - name: 运行离线测试
+        run: bash tests/run_tests.sh
+
+  # ---------------------------------------------------------------- 真跑任务
+  run:
+    name: 跑积分任务
+    needs: test
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      # 账号：secret 里放 accounts.json 的完整内容（账号数组），不要提交到仓库
+      ILIFE798_ACCOUNTS: ${{ secrets.ILIFE798_ACCOUNTS }}
+      # 网关与盐：留空就用脚本内置默认值；想覆盖就配成 repository secrets
+      ILIFE798_API_GATEWAY: ${{ secrets.ILIFE798_API_GATEWAY }}
+      ILIFE798_SIGN_SALT: ${{ secrets.ILIFE798_SIGN_SALT }}
+      ILIFE798_MINI_SIGN_SALT: ${{ secrets.ILIFE798_MINI_SIGN_SALT }}
+      DRY_RUN: ${{ inputs.dry_run || 'false' }}
+      WORKERS: ${{ inputs.workers || '3' }}
+      NAMES: ${{ inputs.names || '' }}
+      MAX_ROUNDS: ${{ inputs.max_rounds || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 校验账号 secret
+        run: |
+          if [ -z "${ILIFE798_ACCOUNTS:-}" ]; then
+            echo "::error::缺少 secret ILIFE798_ACCOUNTS：把 accounts.json 的内容（账号数组）存进 repository secret"
+            exit 1
+          fi
+          printf '%s' "$ILIFE798_ACCOUNTS" > "$RUNNER_TEMP/accounts.json"
+          python - "$RUNNER_TEMP/accounts.json" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          if isinstance(data, dict):
+              data = data.get("accounts") or data.get("data") or []
+          ready = [a for a in data if isinstance(a, dict) and (a.get("app_token") or a.get("mini_token"))]
+          print("账号 %d 个，其中有 token 的 %d 个" % (len(data), len(ready)))
+          if not ready:
+              sys.exit("::error::账号列表里没有任何可用 token")
+          PY
+
+      - name: 跑批
+        run: |
+          args=(
+            run
+            --source "$RUNNER_TEMP/accounts.json"
+            --mode parallel
+            --workers "${WORKERS:-3}"
+            --reports-dir reports
+            --reports-keep 0
+            --progress-lines
+          )
+          case "${DRY_RUN:-false}" in
+            true|True|1|yes) args+=(--dry-run) ;;
+          esac
+          if [ -n "${NAMES:-}" ]; then args+=(--names "$NAMES"); fi
+          if [ -n "${MAX_ROUNDS:-}" ] && [ "$MAX_ROUNDS" != "0" ]; then
+            args+=(--max-rounds "$MAX_ROUNDS")
+          fi
+          set -x
+          python src/ilife798_batch.py "${args[@]}"
+
+      - name: 写汇总
+        if: always()
+        run: |
+          python - >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import glob, json, os
+
+          files = sorted(glob.glob("reports/*.json"), key=os.path.getmtime)
+          print("## ilife798 跑批结果")
+          print()
+          if not files:
+              print("没有生成报告（可能在跑批前就失败了，见上方日志）。")
+              raise SystemExit(0)
+          report = json.load(open(files[-1], encoding="utf-8"))
+          print("| 项目 | 值 |")
+          print("|---|---|")
+          print("| 模式 | %s |" % report.get("mode"))
+          print("| 并发 | %s |" % report.get("workers"))
+          print("| dry-run | %s |" % report.get("dry_run"))
+          print("| 耗时 | %.1f 秒 |" % (int(report.get("elapsed_ms") or 0) / 1000.0))
+          print("| 合计得分 | %s |" % report.get("total_gained"))
+          print()
+          print("| 账号 | 结果 | 到账核验 |")
+          print("|---|---|---|")
+          for item in report.get("accounts") or []:
+              print("| %s | %s | %s |" % (
+                  item.get("label"), item.get("message"), "是" if item.get("verified") else "否"))
+          PY
+
+      - name: 上传报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ilife798-report-${{ github.run_id }}
+          path: reports/
+          retention-days: 30
+          if-no-files-found: ignore

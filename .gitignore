@@ -1,23 +1,25 @@
-# 账号与凭证 —— 绝不入库
-accounts.json
-extra.json
-*.bak
-*.token
-.env
-
-# 运行产物
-reports/
-captcha-*.png
-captcha.png
-STOP
-report-*.json
-
-# Python
+# Python 运行产物
 __pycache__/
 *.py[cod]
 *.egg-info/
 .venv/
 venv/
+
+# 本地账号与凭证（绝不能提交）
+accounts.json
+backup.json
+extra.json
+*.local.json
+secrets.properties
+
+# 运行产物
+reports/
+._wfbuild/
+captcha*.png
+captcha*.jpg
+*.log
+STOP
+state/
 
 # 编辑器 / 系统
 .vscode/

@@ -27,8 +27,14 @@ import time
 import types
 from typing import Dict, List, Optional
 
+import ilife798_store as store
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ACCOUNT_DIR = "C:/ilife798"
+# 账号库文件名：登录/录入/配额都写这个文件（以 ilife798_store 的默认为准，只借它的文件名）
+MAIN_ACCOUNT_FILE = os.path.basename(store.DEFAULT_ACCOUNT_FILE)
+LEGACY_EXTRA_FILE = "extra.json"   # 老版本登录写的补充文件，只作历史数据并入
+BACKUP_FILE = "backup.json"        # App 原始备份，两个账号文件都没有时才用
 CONFIG = os.path.join(os.path.expanduser("~"), ".ilife798_menu.json")
 PY = sys.executable or "python"
 
@@ -101,31 +107,53 @@ def split_paths(raw: str) -> List[str]:
     return out
 
 
+def with_extra(source: str) -> str:
+    """把账号库和老的 extra.json 补齐进账号源。
+
+    登录/录入现在直接写账号库（store.DEFAULT_ACCOUNT_FILE = accounts.json），所以
+    「登录完跑批看不到」不再靠这里兜底；但老的 extra.json 里还有以前登录的号，
+    继续认它，升级后那些号不会凭空消失。已经包含的文件不重复加。
+    """
+    parts = split_paths(source)
+    have = set()
+    for path in parts:
+        have.add(os.path.normcase(os.path.abspath(path)))
+    for name in (MAIN_ACCOUNT_FILE, LEGACY_EXTRA_FILE):
+        path = os.path.join(ACCOUNT_DIR, name).replace("\\", "/")
+        key = os.path.normcase(os.path.abspath(path))
+        if key in have or not os.path.exists(path):
+            continue
+        parts.append(path)
+        have.add(key)
+    return ",".join(parts)
+
+
 def detect_source(explicit: str = "") -> str:
-    """优先用命令行给的；其次用控制台上次记下的；最后按目录里有什么拼。"""
+    """优先用命令行给的；其次用控制台上次记下的；最后按目录里有什么拼。
+
+    账号库 accounts.json 是主源（登录/录入/配额都写在它上面），老的 extra.json 只作
+    历史数据并入；两个都没有才退回 App 原始备份 backup.json。
+    """
     if explicit:
-        return explicit
+        return with_extra(explicit)
     try:
         with open(CONFIG, "r", encoding="utf-8") as handle:
             remembered = (json.load(handle).get("source_path") or "").strip()
         if remembered and all(os.path.exists(p) for p in split_paths(remembered)):
-            return remembered
+            return with_extra(remembered)
     except Exception:
         pass
-    # accounts.json 是整理过的账号库（含到期日/次数），优先用它；
-    # extra.json 放后补的号；都没有才退回 App 原始备份。
-    main = os.path.join(ACCOUNT_DIR, "accounts.json")
-    extra = os.path.join(ACCOUNT_DIR, "extra.json")
-    if os.path.exists(main):
-        parts = [main]
-        if os.path.exists(extra):
-            parts.append(extra)
-        return ",".join(parts)
+
+    def _p(name: str) -> str:
+        return os.path.join(ACCOUNT_DIR, name).replace("\\", "/")
+
     parts = []
-    for name in ("backup.json", "extra.json"):
-        path = os.path.join(ACCOUNT_DIR, name)
+    for name in (MAIN_ACCOUNT_FILE, LEGACY_EXTRA_FILE):
+        path = _p(name)
         if os.path.exists(path):
             parts.append(path)
+    if not parts and os.path.exists(_p(BACKUP_FILE)):
+        parts.append(_p(BACKUP_FILE))
     return ",".join(parts)
 
 
@@ -226,6 +254,10 @@ def do_batch(source: str) -> None:
     code = subprocess.call(argv, cwd=HERE)
     if code:
         print(c("跑批退出码 %d" % code, "33"))
+    elif not dry:
+        # 跑批结束会把余额写进基线，这时查一次就能看到「本轮到账多少」
+        print()
+        print(c("余额基线已更新。想看本轮到账多少：回菜单按 [b] 余额增长。", "32"))
 
 
 def do_overview(source: str) -> None:
@@ -250,21 +282,25 @@ def do_overview(source: str) -> None:
 
 
 def do_add() -> None:
-    target = os.path.join(ACCOUNT_DIR, "extra.json")
+    target = os.path.join(ACCOUNT_DIR, MAIN_ACCOUNT_FILE).replace("\\", "/")
     argv = [PY, os.path.join(HERE, "ilife798_menu.py"), "add", "--file", target]
     code = subprocess.call(argv, cwd=HERE)
     if code:
         print(c("录入退出码 %d" % code, "33"))
 
 
-def do_login() -> None:
-    """登录：选通道后逐个跑完整流程 —— 每轮各自拉图形码、各自发一条短信。"""
+def do_login() -> bool:
+    """登录：选通道后逐个跑完整流程 —— 每轮各自拉图形码、各自发一条短信。
+
+    成功后 token 由 ilife798_store 直接写进账号文件（同 uid 覆盖旧 token），
+    不需要手抄；返回值表示「账号文件可能变了」，调用方据此刷新账号源。
+    """
     import ilife798_pc as pc
     import ilife798_menu as menu
 
     phone = ask("手机号")
     if not phone:
-        return
+        return False
     pick = ask("通道 1=App  2=小程序  3=两个都登(各来一次)", "3").strip()
     if pick in ("3", "both", "两个都登", "两个都要"):
         channels = [(False, "App 1,1"), (True, "小程序 1,5")]
@@ -273,7 +309,8 @@ def do_login() -> None:
     else:
         channels = [(False, "App 1,1")]
 
-    target = os.path.join(ACCOUNT_DIR, "extra.json")
+    target = os.path.join(ACCOUNT_DIR, MAIN_ACCOUNT_FILE).replace("\\", "/")
+    print(c("登录成功后 token 自动写进：%s（同 uid 覆盖旧 token）" % target, "90"))
     gateway, app_salt, mini_salt = _secrets()
     client = pc.Client(gateway, app_salt, mini_salt)
 
@@ -308,11 +345,30 @@ def do_login() -> None:
     print(bold("=== 登录结果 ==="))
     for label, ok, detail in results:
         print("  %-12s %s  %s" % (label, c("成功", "32") if ok else c("失败", "33"), detail))
-    print("写入  : %s" % c(target, "36"))
+    print("账号文件: %s" % c(target, "36"))
     if not succeeded:
         print(c("没有任何通道成功，检查图形码/短信码是否填错。", "33"))
-    elif len(succeeded) < len(channels):
-        print(c("补缺的通道再选一次本项即可（已成功的会按 uid 合并）。", "90"))
+        return False
+
+    # 落盘后回读一次，让用户当场确认 token 真的在文件里（以前只打印，进程一退就没了）
+    try:
+        import ilife798_store as store
+        entries = store.read_entries(target)
+        hit = [x for x in entries if str(x.get("uid") or "") == str(entries[-1].get("uid") or "")]
+        print(c("已保存 %d 条账号记录；token 已写盘，可直接跑批。" % len(entries), "32"))
+        if hit:
+            last = hit[-1]
+            print(c("  uid=%s  app_token=%s  mini_token=%s" % (
+                last.get("uid"),
+                store.mask_token(str(last.get("app_token") or "")) or "(空)",
+                store.mask_token(str(last.get("mini_token") or "")) or "(空)"), "90"))
+    except Exception as exc:
+        print(c("回读账号文件失败（token 可能已写入）：%s" % exc, "33"))
+
+    if len(succeeded) < len(channels):
+        print(c("补缺的通道再选一次本项即可（同 uid 会合并，另一通道 token 保留）。", "90"))
+    print(c("提示：账号总览 [3] 里能看到这个号；跑批 [2] 会自动带上 %s" % os.path.basename(target), "90"))
+    return True
 
 
 def purge_on_start(source: str) -> None:
@@ -328,6 +384,80 @@ def purge_on_start(source: str) -> None:
         if report["removed"]:
             print(c("[ilife798] %s 已删除 %d 个到期账号：%s" % (
                 os.path.basename(path), len(report["removed"]), "、".join(report["removed"])), "33"))
+
+
+def do_delete(source: str) -> None:
+    """按序号删账号：列出账号源里的号，选一个，确认后从账号文件里删掉。
+
+    只删普通数组格式的账号文件（accounts.json 这类）；App 备份 backup.json 是对象格式，
+    绝不改写 —— 跳过它并说明原因。
+    """
+    import ilife798_store as store
+
+    paths = [p for p in dict.fromkeys(split_paths(source)) if os.path.exists(p)]
+    if not paths:
+        print(c("没有账号源可删", "33"))
+        return
+
+    rows = []
+    for path in paths:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+        except Exception as exc:
+            print(c("读不了 %s：%s" % (path, exc), "31"))
+            continue
+        if not isinstance(data, list):
+            print(c("%s：App 备份格式，不改写（跳过）" % os.path.basename(path), "90"))
+            continue
+        for entry in data:
+            if isinstance(entry, dict):
+                rows.append((path, entry))
+    if not rows:
+        print(c("账号源里没有可删除的条目", "33"))
+        return
+
+    clear()
+    print(bold("删除账号") + c("  删掉的条目连同 token 一起消失；写前自动留 .bak", "90"))
+    rule("=")
+    for index, (path, entry) in enumerate(rows, start=1):
+        uid = str(entry.get("uid") or "")
+        print(" %2d %-16s %-14s %s" % (
+            index, display_name(entry), (uid[:10] + "…") if len(uid) > 10 else (uid or "-"),
+            c(os.path.basename(path), "90")))
+    rule("=")
+    print("共 %d 条" % len(rows))
+    selected = ask("要删第几个（回车=取消）", "").strip()
+    if not selected:
+        return
+    try:
+        index = int(selected) - 1
+        if not 0 <= index < len(rows):
+            raise ValueError
+    except ValueError:
+        print(c("序号不合法：%s" % selected, "31"))
+        return
+
+    path, entry = rows[index]
+    uid = str(entry.get("uid") or "").strip()
+    if not uid:
+        print(c("这条没有 uid，无法精确删除，去文件里手工处理", "31"))
+        return
+    name = display_name(entry)
+    print()
+    print("要删的是：%s（uid=%s，文件 %s）" % (c(name, "33"), uid, os.path.basename(path)))
+    if ask("确认删除？y/n", "n").lower() not in ("y", "yes", "是"):
+        print(c("已取消。", "90"))
+        return
+    try:
+        result = store.delete_entries(path, uid)
+    except Exception as exc:
+        print(c("删除失败：%s" % exc, "31"))
+        return
+    if result["removed"]:
+        print(c("已删除 %s（文件现有 %d 条，旧文件留了 .bak）" % (name, result["kept"]), "31"))
+    else:
+        print(c("没删到：%s" % name, "33"))
 
 
 def do_quota_view(source: str) -> None:
@@ -423,6 +553,67 @@ def do_probe(source: str) -> None:
     pc.cmd_probe(args)
 
 
+def do_balance(source: str) -> None:
+    """余额增长检查：读一次服务端余额，和上次的基线比。
+
+    只读：不跑任务、不发 score-send。基线默认 C:/ilife798/balance-state.json，
+    跑批 [2] 结束后会自动写，所以「跑完再查」就能看到 +N。
+    """
+    if not source:
+        print(c("先有账号源（C:\\ilife798\\backup.json 或 accounts.json）", "33"))
+        return
+
+    import ilife798_balance as balance
+
+    state_path = balance.resolve_state_path(None)
+    state = balance.load_state(state_path)
+    print()
+    print(bold("=== 余额增长 ==="))
+    print("账号源: %s" % c(source, "36"))
+    print("基线  : %s（%d 个账号%s）" % (
+        c(state_path, "90"), len(state.get("accounts") or {}),
+        "，" + c(state["updated_at"], "90") if state.get("updated_at") else "，还没有记录"))
+    rule("-")
+    print(" [1] 检查余额（对比上次，默认）")
+    print(" [2] 检查并要求增长（没增长算失败，不做任务不会变）")
+    print(" [3] 只查一次不更新基线（纯查看）")
+    print(" [4] 清空基线重新记录")
+    print(" [0] 返回")
+    rule("-")
+    choice = ask("选择", "1").strip().lower()
+    if choice in ("0", "q", ""):
+        return
+
+    argv = [PY, os.path.join(HERE, "ilife798_batch.py"), "check-balance",
+            "--source", source, "--workers", "3", "--no-report"]
+    label = "check-balance"
+    if choice == "2":
+        argv.append("--expect-gain")
+        label = "check-balance --expect-gain"
+    elif choice == "3":
+        argv.append("--no-state")
+        label = "check-balance --no-state"
+    elif choice == "4":
+        if ask("确认清空基线？下次全部按首次记录 y/n", "n").lower() not in ("y", "yes", "是"):
+            print(c("已取消", "33"))
+            return
+        argv.append("--reset")
+        label = "check-balance --reset"
+
+    print()
+    print(c("执行：%s（只读，不跑任务）" % label, "90"), flush=True)
+    code = subprocess.call(argv, cwd=HERE)
+    print()
+    if code == 0:
+        print(c("余额检查完成。", "32"))
+    elif code == 2:
+        print(c("有账号余额没有变化（--expect-gain 语义：任务可能没跑成，或服务端还没结算）。", "33"))
+        print(c("刚跑完任务的话可以过几分钟再查一次；服务端结算有延迟。", "90"))
+    else:
+        print(c("余额检查退出码 %d（有账号查询失败：token 过期或网关不通）" % code, "33"))
+    print(c("基线：%s" % balance.resolve_state_path(None), "90"))
+
+
 def do_selftest() -> None:
     argv = [PY, os.path.join(HERE, "ilife798_batch.py"), "selftest"]
     code = subprocess.call(argv, cwd=HERE)
@@ -451,11 +642,13 @@ def render(source: str) -> None:
     print(" %s  批量任务控制台   " % c("[1]", "32") + c("交互调参、选账号、跑批（最常用）", "90"))
     print(" %s  快速跑批         " % c("[2]", "32") + c("问 3 个问题直接跑，不进菜单", "90"))
     print(" %s  账号总览         " % c("[3]", "36") + c("列出 uid / 通道 / 名字", "90"))
-    print(" %s  录入账号         " % c("[4]", "36") + c("手工 token → extra.json", "90"))
-    print(" %s  登录账号         " % c("[5]", "36") + c("手机号登录，可选 App / 小程序 / 两个各登一次", "90"))
+    print(" %s  录入账号         " % c("[4]", "36") + c("手工 token → accounts.json", "90"))
+    print(" %s  登录账号         " % c("[5]", "36") + c("手机号登录，token 自动写进 accounts.json（覆盖旧值）", "90"))
     print(" %s  单账号检查       " % c("[6]", "36") + c("probe：网关 / 盐 / token 是否可用", "90"))
     print(" %s  自检             " % c("[7]", "36") + c("selftest，离线不联网", "90"))
+    print(" %s  余额增长         " % c("[b]", "36") + c("对比上次基线，看积分有没有真的到账（只读）", "90"))
     print(" %s  配额与到期       " % c("[e]", "36") + c("看剩余次数/天数，清理用完的账号", "90"))
+    print(" %s  删除账号         " % c("[d]", "36") + c("按序号删掉一个号（token 一起删，留 .bak）", "90"))
     print(" %s  打开账号目录     " % c("[8]", "36") + "C:\\ilife798")
     print(" %s  换账号源         " % c("[s]", "36") + c("多个文件用逗号分隔", "90"))
     print(" %s  退出" % c("[0]", "90"))
@@ -500,7 +693,9 @@ def main(argv: List[str]) -> int:
                 do_add()
                 pause()
             elif choice == "5":
-                do_login()
+                if do_login():
+                    # 登录写的是账号库本身；仍然重拼一次，兼顾客人从别处换来的账号源
+                    source = detect_source(args.source)
                 pause()
             elif choice == "6":
                 do_probe(source)
@@ -508,8 +703,14 @@ def main(argv: List[str]) -> int:
             elif choice == "7":
                 do_selftest()
                 pause()
+            elif choice == "b":
+                do_balance(source)
+                pause()
             elif choice == "e":
                 do_quota_view(source)
+                pause()
+            elif choice == "d":
+                do_delete(source)
                 pause()
             elif choice == "8":
                 do_open_dir()
