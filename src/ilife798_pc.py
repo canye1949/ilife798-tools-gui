@@ -276,12 +276,53 @@ class Client:
 
     # ---- 只读
 
-    def points(self, token, is_app):
+    def points_raw(self, token, is_app):
+        """acc-score 原样两个数：valid=可用积分，total=累计积分（含已花掉的）。
+
+        App「积分明细」页的「可用积分」取的是 validScore，「累计积分」取的是 totalScore。
+        两个数字差别很大（实测同一号 9565 / 43235），对外报余额必须用 valid。
+        """
         body = self._body_json(self._call("GET", "acc/score/acc-score", self._score_headers(token, is_app)), token)
         if body.get("code") != CODE_OK:
             raise ApiError("积分查询失败（code=%s：%s）" % (body.get("code"), body.get("msg")), body.get("code"))
         data = body.get("data") or {}
-        return {"valid": data.get("validScore"), "total": data.get("totalScore")}
+        return {
+            "valid": _as_int(data.get("validScore")),
+            "total": _as_int(data.get("totalScore")),
+            "score": _as_int(data.get("score")),
+        }
+
+    def points(self, token, is_app):
+        """向后兼容的点数查询：total 仍是 totalScore（到账核验算增量要用累计值）。"""
+        raw = self.points_raw(token, is_app)
+        return {"valid": raw["valid"], "total": raw["total"]}
+
+    def wallet_owner(self, token, all_wallets=True):
+        """钱包总览：GET acc/wallet/owner?all=true（对齐 IlifeApi.getWalletOwner）。
+
+        只认 App 通道头（APPLICATION_TYPE 1,1）—— Kotlin 里两处都是 APP_TYPE_DEVICE，
+        换成小程序头会拿到 code!=0。返回 {"active": 当前钱包, "wallets": [其他钱包],
+        "refund_progress": 退款进度}，解析规则对齐 parseWallet。
+        """
+        path = "acc/wallet/owner" + ("?all=true" if all_wallets else "")
+        headers = self._headers(token, APP_TYPE_DEVICE, VERSION_CODE)
+        body = self._body_json(self._call("GET", path, headers), token)
+        if body.get("code") != CODE_OK:
+            raise ApiError("钱包查询失败（code=%s：%s）" % (body.get("code"), body.get("msg")), body.get("code"))
+        data = body.get("data") or {}
+        active = parse_wallet(data.get("aw") or {})
+        wallets = [parse_wallet(item) for item in (data.get("eps") or []) if isinstance(item, dict)]
+        progress = data.get("rfdProg") or {}
+        return {
+            "active": active,
+            "wallets": wallets,
+            "refund_progress": {
+                "ctime": progress.get("ctime"),
+                "count": progress.get("count"),
+                "total": progress.get("total"),
+                "fail": progress.get("fail"),
+            } if isinstance(progress, dict) else {},
+        }
 
     def mission_list(self, token, is_app):
         body = self._body_json(self._call("GET", "acc/score/mission-lst", self._score_headers(token, is_app)), token)
@@ -320,6 +361,64 @@ class Client:
         if wait > 0:
             log("%s 等待 %.0f 秒（同 token 限流）" % (label, wait / 1000.0))
             time.sleep(wait / 1000.0)
+
+
+def _as_int(value):
+    """服务端把积分当字符串发（"9565"），这里统一转 int；空/无法转就是 None。"""
+    if value is None or value == "":
+        return None
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_wallet(obj):
+    """钱包对象 → 平铺字段（对齐 Kotlin parseWallet，字段名一个不差）。
+
+        ep.id / ep.name    端点 id（提现要用 eid）与钱包名
+        owner.id           归属账号
+        olCash/olGift      线上现金 / 线上赠送
+        ofCash/ofGift      线下现金 / 线下赠送
+        total              钱包合计
+        ep.setting.olcharge / olrefund  能不能充值 / 能不能退款
+    """
+    if not isinstance(obj, dict) or not obj:
+        return {}
+    ep = obj.get("ep") if isinstance(obj.get("ep"), dict) else {}
+    setting = ep.get("setting") if isinstance(ep.get("setting"), dict) else {}
+    owner = obj.get("owner") if isinstance(obj.get("owner"), dict) else {}
+
+    def num(value):
+        try:
+            return float(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    cash = num(obj.get("olCash"))
+    gift = num(obj.get("olGift"))
+    of_cash = num(obj.get("ofCash"))
+    of_gift = num(obj.get("ofGift"))
+    total = num(obj.get("total"))
+    if total is None:
+        parts = [v for v in (cash, gift, of_cash, of_gift) if v is not None]
+        total = round(sum(parts), 2) if parts else None
+    charge = setting.get("olcharge")
+    refund = setting.get("olrefund")
+    return {
+        "id": obj.get("id") or "",
+        "eid": ep.get("id") or "",
+        "name": ep.get("name") or obj.get("name") or "",
+        "owner_id": owner.get("id") or "",
+        "cash": cash,
+        "gift": gift,
+        "offline_cash": of_cash,
+        "offline_gift": of_gift,
+        "total": total,
+        "auth": bool(obj.get("auth")),
+        "charge_enabled": (1 if charge is None else int(charge)) == 1,
+        "refund_enabled": (1 if refund is None else int(refund)) == 1,
+    }
 
 
 # ---------------------------------------------------------------- 任务列表解析（对齐 getMissionList）

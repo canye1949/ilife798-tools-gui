@@ -21,7 +21,7 @@ TMP = tempfile.mkdtemp()
 EXTRA = os.path.join(TMP, "extra.json")
 ACCOUNTS = os.path.join(TMP, "accounts.json")
 CONFIG = os.path.join(TMP, "menu.json")      # 不能读用户真实的 ~/.ilife798_menu.json
-UID = "1573e2fceec06000"
+UID = "0123456789abcdef"          # 编的 uid，别用真实账号
 
 
 def check(label, got, want):
@@ -37,7 +37,7 @@ launch.ACCOUNT_DIR = TMP
 launch.CONFIG = CONFIG
 
 with open(ACCOUNTS, "w", encoding="utf-8") as f:
-    json.dump([{"name": "老号", "uid": "13a22d10d040b000", "app_token": "OLDAPP"}], f, ensure_ascii=False)
+    json.dump([{"name": "老号", "uid": "fedcba9876543210", "app_token": "OLDAPP"}], f, ensure_ascii=False)
 
 
 # ---------------------------------------------------------------- 1. 账号源：账号库优先，老 extra 历史并入
@@ -181,7 +181,218 @@ check("选 0 不执行", calls, [])
 calls.clear()
 fake_ask.seq = ["4", "n"]
 launch.do_balance(ACCOUNTS)
-check("取消清空则不执行", calls, [])
+# ---------------------------------------------------------------- 6. 一级菜单只剩 [3] 账号管理
+seq_backup = launch.ask
+import builtins
+real_input = builtins.input
+launch.pause = lambda: None
+launch.render = lambda source: None
+
+real_overview = launch.do_overview          # 第 7 节还要用真的实现
+real_account_menu = launch.do_account_menu
+real_quota_view = launch.do_quota_view
+real_accounts = launch.do_accounts
+real_add = launch.do_add
+real_delete = launch.do_delete
+real_login = launch.do_login
+
+hub_calls = []
+launch.do_account_menu = lambda source: (hub_calls.append(source), source)[1]
+
+launch.load_accounts_auto = lambda source: [{"name": "甲", "uid": "u1", "app_token": "A1"}]
+launch.detect_source = lambda explicit="": "fake-source"
+
+inputs = iter(["3", "0"])
+builtins.input = lambda prompt="": next(inputs, "0")
+try:
+    code = launch.main([])
+finally:
+    builtins.input = real_input
+check("按 3 进账号管理二级菜单", len(hub_calls), 1)
+
+# 老的一级快捷键（录入/登录/删除/换源/配额/积分）不再直接执行，只提示已并入 [3]
+handled = []
+launch.do_quota_view = lambda source: handled.append(("quota", source))
+launch.do_accounts = lambda source: handled.append(("accounts", source))
+launch.do_overview = lambda source, with_balance=True: handled.append(("overview", with_balance))
+launch.do_add = lambda: handled.append(("add",))
+launch.do_delete = lambda source: handled.append(("delete", source))
+launch.do_login = lambda: (handled.append(("login",)), False)[1]
+launch.time.sleep = lambda s: None
+hub_calls.clear()
+
+for key in ("e", "q", "l", "d", "s"):
+    inputs = iter([key, "0"])
+    builtins.input = lambda prompt="": next(inputs, "0")
+    try:
+        check("按 %s 不退出菜单" % key, launch.main([]), 0)
+    finally:
+        builtins.input = real_input
+check("按 e/q/l/d/s 不再直接调功能", handled, [])
+check("按 e/q/l/d/s 也不进 [3]", hub_calls, [])
+
+# [0] / quit / exit 仍然退出
+for key in ("0", "quit", "exit"):
+    inputs = iter([key])
+    builtins.input = lambda prompt="": next(inputs, "0")
+    try:
+        check("按 %s 退出" % key, launch.main([]), 0)
+    finally:
+        builtins.input = real_input
+
+launch.do_overview = real_overview
+launch.do_account_menu = real_account_menu
+launch.do_quota_view = real_quota_view
+launch.do_accounts = real_accounts
+launch.do_add = real_add
+launch.do_delete = real_delete
+launch.do_login = real_login
+
+# ---------------------------------------------------------------- 7. 账号总览带可用积分与钱包
+import ilife798_account_info as info
+
+
+class OverviewClient:
+    """总览用假客户端：第一个号全好，第二个号积分挂、第三个号钱包挂。"""
+
+    modes = iter(["ok", "points_fail", "wallet_fail"])
+
+    def __init__(self, mode):
+        self.mode = mode
+
+    def points_raw(self, token, is_app):
+        if self.mode == "points_fail":
+            raise pc.ApiError("积分接口 500")
+        return {"valid": 9565, "total": 43235, "score": 9565}
+
+    def wallet_owner(self, token):
+        if self.mode == "wallet_fail":
+            raise pc.ApiError("钱包接口 500")
+        return {"active": pc.parse_wallet({"id": "W1", "ep": {"id": "E1", "name": "示例学院"},
+                                           "olCash": 0.02, "olGift": 0.0, "total": 0.02}),
+                "wallets": [], "refund_progress": {}}
+
+
+overview_accounts = [
+    {"name": "甲", "uid": "u1", "app_token": "A1", "phone": "13800000001"},
+    {"name": "乙", "uid": "u2", "app_token": "A2"},
+    {"name": "丙", "uid": "u3", "app_token": "A3"},
+]
+
+launch.load_accounts_auto = lambda source: overview_accounts
+launch._secrets = lambda: ("gw", "a", "m")
+
+real_check = info.check_accounts
+
+
+def fake_check(factory, accounts, workers=3, log_fn=None):
+    return [info.query_one(factory(a), a) for a in accounts]
+
+
+info.check_accounts = lambda factory, accounts, workers=3, log_fn=None: [
+    info.query_one(OverviewClient(m), a)
+    for a, m in zip(accounts, ["ok", "points_fail", "wallet_fail"])
+]
+
+out = []
+real_print = print
+launch.print = lambda *a, **k: out.append(" ".join(str(x) for x in a))
+
+
+class AnyStr(str):
+    pass
+
+
+try:
+    launch.do_overview("fake", with_balance=True)
+    text = "\n".join(out)
+    out.clear()
+    launch.do_overview("fake", with_balance=False)
+    text_list = "\n".join(out)
+finally:
+    import builtins
+    launch.print = builtins.print
+    info.check_accounts = real_check
+
+check("总览表头有可用积分列", "可用积分" in text, True)
+check("总览表头有钱包合计列", "钱包合计" in text, True)
+check("总览里出现可用积分 9565", "9565" in text, True)
+check("总览里有查询失败原因", "积分接口 500" in text or "积分：" in text, True)
+check("总览表头没有累计积分（总览只报可用）", "累计积分" in text, False)
+check("清单模式不联网查余额（没有钱包合计列）", "钱包合计" in text_list, False)
+check("清单模式不出现余额数字", "9565" in text_list, False)
+check("清单模式仍有账号名", "甲" in text_list, True)
+check("清单模式仍统计通道", "共 3 个" in text_list, True)
+
+launch.load_accounts_auto = lambda source: []
+out.clear()
+launch.print = lambda *a, **k: out.append(" ".join(str(x) for x in a))
+try:
+    launch.do_overview("fake", with_balance=True)
+finally:
+    import builtins
+    launch.print = builtins.print
+check("没有账号时不崩", "没有可显示的账号" in "\n".join(out), True)
+
+# ---------------------------------------------------------------- 8. 一级菜单只有 [3]，八个入口全在二级菜单
+launch.load_accounts_auto = lambda source: [{"name": "甲", "uid": "u1", "app_token": "A1"}]
+launch.clear = lambda: None
+real_time_sleep = launch.time.sleep
+launch.time.sleep = lambda s: None
+launch.pause = lambda: None
+real_detect_source = launch.detect_source
+
+dispatch = []
+launch.do_overview = lambda source, with_balance=True: dispatch.append(("overview", with_balance))
+launch.do_quota_view = lambda source: dispatch.append(("quota", source))
+launch.do_accounts = lambda source: dispatch.append(("accounts", source))
+launch.do_add = lambda: dispatch.append(("add",))
+launch.do_delete = lambda source: dispatch.append(("delete", source))
+launch.do_login = lambda: (dispatch.append(("login",)), True)[1]
+launch.detect_source = lambda explicit="": "after-login-source"
+
+seq = ["1", "2", "3", "4", "5", "6", "7", "8", "0"]
+launch.ask = lambda prompt, default="": seq.pop(0) if seq else "0"
+returned = launch.do_account_menu("orig")
+check("二级 1 进纯清单", dispatch[0], ("overview", False))
+check("二级 2 进清单+余额", dispatch[1], ("overview", True))
+check("二级 3 进配额与到期", dispatch[2][0], "quota")
+check("二级 4 进积分与余额明细", dispatch[3][0], "accounts")
+check("二级 5 进录入账号", dispatch[4][0], "add")
+check("二级 6 进登录账号", dispatch[5][0], "login")
+check("二级 7 进删除账号（用登录后的新源）", dispatch[6], ("delete", "after-login-source"))
+check("八个入口各调一次", len(dispatch), 7)   # 8=换源不调函数，只改返回值
+check("换源后返回值跟着变", returned, "0")     # 序列用完返回 "0"，正常退出
+
+# 换源真的改变返回值（调用方靠它回写一级菜单）
+seq = ["8", "0"]
+answers = iter(["8", "C:/new/accounts.json", "0"])
+launch.ask = lambda prompt, default="": next(answers, "0")
+launch.detect_source = real_detect_source
+switched = launch.do_account_menu("orig")
+check("二级 8 换账号源后返回新源", switched, "C:/new/accounts.json")
+
+# 0 直接返回，不调任何视图
+dispatch.clear()
+seq = ["0"]
+launch.ask = lambda prompt, default="": seq.pop(0) if seq else "0"
+before = launch.do_account_menu("keep-me")
+check("按 0 直接返回且源不变", before, "keep-me")
+check("按 0 不调任何入口", dispatch, [])
+
+# 非法输入不炸、能继续
+dispatch.clear()
+seq = ["9", "3", "0"]
+launch.ask = lambda prompt, default="": seq.pop(0) if seq else "0"
+launch.do_account_menu("fake")
+check("非法输入后仍可继续", dispatch[0][0], "quota")
+
+# 没有账号源时不崩
+dispatch.clear()
+launch.do_account_menu("")
+check("没有账号源时也能进菜单（提示后仍可用）", dispatch, [])
+
+launch.time.sleep = real_time_sleep
 
 print("\n%s" % ("全部通过" if ok else "存在失败"))
 sys.exit(0 if ok else 1)

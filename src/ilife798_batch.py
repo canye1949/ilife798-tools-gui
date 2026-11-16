@@ -1258,6 +1258,104 @@ def cmd_check_balance(args) -> int:
     return balance.evaluate(results, expect_gain=False)
 
 
+def cmd_accounts(args) -> int:
+    """查账号积分 + 钱包余额（只读：两个 GET，不发 score-send）。
+
+    和 check-balance 的区别：
+        check-balance  只关心「比上次多了多少」，要基线才判得出来
+        accounts       关心「现在到底有多少」—— 积分 + 钱包现金/赠送一起列
+
+    永远联网实时查：不读 balance-state.json 冒充查询结果，所以不会出现「上次的数」。
+    """
+    import ilife798_account_info as info
+
+    files = list(args.accounts or [])
+    backups = list(args.import_backup or [])
+    if args.source:
+        extra_files, extra_backups = _classify_sources(args.source)
+        files += extra_files
+        backups += extra_backups
+    if not files and not backups:
+        raise SystemExit("至少给一个账号来源：--source / --accounts / --import-backup")
+
+    accounts = load_accounts(files, backups, args.names)
+    log("载入 %d 个账号（联网实时查询）" % len(accounts))
+
+    _load_secrets(args)
+    import ilife798_balance as balance
+    state_path = balance.resolve_state_path(args.state)
+    results = info.check_accounts(
+        _build_check_client(args),
+        accounts,
+        workers=args.workers,
+        retries=POINTS_QUERY_ATTEMPTS,
+        retry_ms=POINTS_QUERY_RETRY_MS,
+        log_fn=log,
+    )
+    if not args.no_state:
+        # 顺手把查到的积分写回基线：下次 check-balance 就有了「上次」可比
+        state = balance.load_state(state_path)
+        entries = dict(state.get("accounts") or {})
+        for result in results:
+            # 基线里的 total 必须仍是 totalScore：check-balance 靠它算增量，
+            # 换成可用积分会让「跑一轮该涨多少」全算错。
+            if result.get("accumulated") is None or not result.get("uid"):
+                continue
+            entries[result["uid"]] = {
+                "label": result["label"],
+                "uid": result["uid"],
+                "channel": result.get("channel") or "",
+                "valid": result.get("available"),
+                "total": int(result["accumulated"]),
+                "checked_at": result.get("checked_at") or time.strftime("%Y-%m-%d %H:%M:%S"),
+                "source": "accounts",
+            }
+        if entries:
+            state["accounts"] = entries
+            state["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            try:
+                saved = balance.save_state(state, state_path)
+                log("积分基线已更新 → %s" % saved)
+            except Exception as exc:
+                log("基线写入失败：%s" % exc)
+
+    print("\n===== 账号积分与余额 =====")
+    for line in info.format_table(results):
+        print(line)
+    print(info.summary_line(results))
+
+    if args.json:
+        text = json.dumps(info.payload(results, state_path),
+                          ensure_ascii=False, indent=2)
+        if args.json == "-":
+            print(text)
+        else:
+            parent = os.path.dirname(os.path.abspath(args.json))
+            if parent and not os.path.isdir(parent):
+                os.makedirs(parent, exist_ok=True)
+            with open(args.json, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            log("查询结果已写入 %s" % args.json)
+
+    if not args.no_report:
+        report = info.payload(results, state_path)
+        report["mode"] = "accounts"
+        report["workers"] = max(1, min(int(args.workers or 1), len(accounts) or 1))
+        report["dry_run"] = True
+        report["stopped"] = False
+        report["elapsed_ms"] = 0
+        report["total_gained"] = report["summary"]["available_sum"]
+        try:
+            path, removed = reports.write_report(report, args.reports_dir, args.reports_keep, prefix="accounts")
+            log("报告已写入 %s" % path)
+            if removed:
+                log("按上限清理旧报告 %d 份" % len(removed))
+        except Exception as exc:
+            log("报告写入失败：%s" % exc)
+
+    return 0 if info.summarize(results)["failed"] == 0 else 1
+
+
 def _consume_quota(args, results):
     """跑完一轮后扣「可运行次数」：用完的账号直接从文件里删掉（凭证一起消失）。
 
@@ -1472,6 +1570,22 @@ def main(argv: Sequence[str]) -> int:
     s2.add_argument("--reports-keep", type=int, default=30, help="报告最多保留几份，0=不限，默认 30")
     s2.add_argument("--no-report", action="store_true", help="不写报告")
     s2.set_defaults(func=cmd_check_balance)
+
+    s3 = sub.add_parser("accounts", help="查账号积分 + 钱包余额（只读，不发 score-send）")
+    common(s3)
+    s3.add_argument("--accounts", nargs="*", default=[], help="accounts.json 路径，可多个")
+    s3.add_argument("--import-backup", action="append", default=[],
+                    help="直接导入 App 导出的备份 JSON（传 - 从标准输入读）")
+    s3.add_argument("--source", help="账号源，自动识别备份/数组，多个用逗号分隔")
+    s3.add_argument("--names", help="只查指定账号，逗号分隔（名字或 uid）")
+    s3.add_argument("--workers", type=int, default=DEFAULT_CONCURRENCY, help="账号级并发数，默认 3")
+    s3.add_argument("--state", help="基线文件，默认 C:/ilife798/balance-state.json")
+    s3.add_argument("--no-state", action="store_true", help="只读不写：不更新积分基线")
+    s3.add_argument("--json", nargs="?", const="-", help="把结果写成 JSON；不给值则打到标准输出")
+    s3.add_argument("--reports-dir", help="报告目录，默认 C:/ilife798/reports")
+    s3.add_argument("--reports-keep", type=int, default=30, help="报告最多保留几份，0=不限，默认 30")
+    s3.add_argument("--no-report", action="store_true", help="不写报告")
+    s3.set_defaults(func=cmd_accounts)
 
     args = parser.parse_args(argv)
     return args.func(args)

@@ -260,25 +260,200 @@ def do_batch(source: str) -> None:
         print(c("余额基线已更新。想看本轮到账多少：回菜单按 [b] 余额增长。", "32"))
 
 
-def do_overview(source: str) -> None:
+def _mask_phone(account: Dict[str, object]) -> str:
+    phone = str(account.get("phone") or "")
+    if len(phone) > 7:
+        return phone[:3] + "****" + phone[-4:]
+    return phone
+
+
+def fetch_balances(accounts: List[Dict[str, object]], workers: int = 3) -> Optional[List[Dict[str, object]]]:
+    """联网查这批账号的可用积分 + 钱包；失败返回 None（调用方退化成只看清单）。
+
+    故意做成独立函数：账号总览和别的入口都要用它，而它要么全成功要么全退化成 None，
+    不让半张表混着实时值和空格。
+    """
+    try:
+        import ilife798_account_info as info
+        import ilife798_pc as pc
+    except Exception as exc:
+        print(c("余额模块不可用：%s" % exc, "33"))
+        return None
+
+    gateway, app_salt, mini_salt = _secrets()
+
+    def factory(_account: Dict[str, object]):
+        return pc.Client(gateway, app_salt, mini_salt)
+
+    total = len(accounts)
+    slots = max(1, min(int(workers or 3), total))
+    seen = {"n": 0}
+
+    def progress(line: str) -> None:
+        seen["n"] += 1
+        # 括号必须包住整个格式化表达式：.ljust 绑到元组上会炸（'tuple' object has no attribute 'ljust'）
+        text = "\r  查询中 %d/%d  %s" % (seen["n"], total, line[:56])
+        print(text.ljust(72)[:72], end="", flush=True)
+
+    try:
+        results = info.check_accounts(factory, accounts, workers=slots, log_fn=progress)
+    except KeyboardInterrupt:
+        print("\r" + " " * 72 + "\r", end="")
+        raise
+    except Exception as exc:
+        print("\r" + " " * 72 + "\r", end="")
+        print(c("余额查询失败：%s" % exc, "33"))
+        return None
+    print("\r" + " " * 72 + "\r", end="")
+    return results
+
+
+def do_overview(source: str, with_balance: bool = True) -> None:
+    """账号总览：账号清单 + 联网查到的可用积分与钱包余额，一张表看全。
+
+    余额是实时值（每个号两个只读 GET，不发 score-send），查不到就在备注列写原因，
+    绝不拿 balance-state.json 里的旧数顶上。查询失败时退化成只剩清单，不影响看号。
+    """
     accounts = load_accounts_auto(source) if source else None
     if not accounts:
         print(c("没有可显示的账号", "33"))
         return
+
     clear()
     print(bold("账号总览") + c("  来源：%s" % source, "90"))
-    rule("=")
+    if with_balance:
+        print(c("正在联网查可用积分与钱包（%d 个账号）…" % len(accounts), "90"), flush=True)
+
+    results = fetch_balances(accounts) if with_balance else None
+    if with_balance and results is None:
+        print(c("（余额没查到，下面只有账号清单；网络或网关问题解决后再按 [3]）", "33"))
+
+    import ilife798_account_info as info
+
+    has_phone = any(str(a.get("phone") or "") for a in accounts)
+    has_balance = results is not None and any(
+        r.get("available") is not None or r.get("wallet_total") is not None for r in results
+    )
+
+    headers = ["#", "账号", "uid", "通道"]
+    if has_phone:
+        headers.append("手机")
+    if has_balance:
+        headers += ["可用积分", "钱包合计", "钱包"]
+    # 备注只在有余额结果时才有意义（写的是查询失败原因），清单模式不摆空列
+    if has_balance:
+        headers.append("备注")
+
+    rows: List[List[str]] = []
     for index, account in enumerate(accounts, start=1):
         uid = str(account.get("uid") or "")
-        short = (uid[:10] + "…") if len(uid) > 10 else (uid or "-")
-        phone = str(account.get("phone") or "")
-        masked = (phone[:3] + "****" + phone[-4:]) if len(phone) > 7 else (phone or "-")
-        print(" %2d %-14s %-14s %-10s %s" % (index, display_name(account), short, channel_text(account), c(masked, "90")))
+        row = [
+            str(index),
+            display_name(account),
+            (uid[:10] + "…") if uid and len(uid) > 10 else (uid or "-"),
+            channel_text(account),
+        ]
+        if has_phone:
+            row.append(_mask_phone(account) or "-")
+        if has_balance:
+            result = results[index - 1] if index - 1 < len(results) else {}
+            row.append(info.cell_text(result.get("available")))
+            row.append(info.cell_text(result.get("wallet_total")))
+            row.append(info.clip_text(str(result.get("wallet_name") or "-"), 14))
+            row.append(str(result.get("error") or ""))
+        rows.append(row)
+
+    widths = [max([info.display_width(headers[i])] + [info.display_width(r[i]) for r in rows])
+              for i in range(len(headers))]
+    line = "  ".join(info.pad_cell(headers[i], widths[i]) for i in range(len(headers))).rstrip()
+    print(c(line, "1"))
+    print(c("  ".join("-" * w for w in widths), "90"))
+    for row in rows:
+        print("  ".join(info.pad_cell(row[i], widths[i]) for i in range(len(headers))).rstrip())
+
     rule("=")
     dual = sum(1 for a in accounts if a.get("app_token") and a.get("mini_token"))
     only_app = sum(1 for a in accounts if a.get("app_token") and not a.get("mini_token"))
     only_mini = sum(1 for a in accounts if a.get("mini_token") and not a.get("app_token"))
     print("共 %d 个 · 双通道 %d · 仅 App %d · 仅小程序 %d" % (len(accounts), dual, only_app, only_mini))
+    if has_balance:
+        print(info.summary_line(results))
+    elif with_balance:
+        print(c("（本表无余额：查询失败）", "33"))
+    else:
+        print(c("（清单模式：不联网。要看可用积分和钱包，回菜单按 [3]）", "90"))
+
+
+def do_account_menu(source: str) -> str:
+    """账号管理（二级菜单）：看数据 + 改账号，全部收在这一层。
+
+    查看类              清单 / 清单+余额 / 配额与到期 / 积分与余额明细
+    维护类              录入账号 / 登录账号 / 删除账号 / 换账号源
+
+    一级菜单只留「账号管理」一个入口 —— 这些都动的是同一批账号，没必要在首页各占一行。
+    返回（可能被换掉的）账号源：换源和登录都会改它，调用方要接住，否则回一级菜单还是旧源。
+    子菜单自己负责 pause，返回后重绘一级菜单。
+    """
+    while True:
+        accounts = load_accounts_auto(source) if source else None
+        count = len(accounts) if accounts else 0
+
+        clear()
+        print(bold("=== 账号管理 ==="))
+        rule("=")
+        print("账号源: %s" % (c(source, "36") if source else c("未设置（按 [8] 选一个）", "33")))
+        print("账号数: %s" % (c("%d 个" % count, "32") if count else c("读不到（检查账号文件）", "33")))
+        rule("-")
+        print(" %s  清单             " % c("[1]", "36") + c("不联网，只列 uid / 通道 / 手机", "90"))
+        print(" %s  清单 + 余额      " % c("[2]", "32") + c("联网查可用积分 + 钱包合计（默认最常用）", "90"))
+        print(" %s  配额与到期       " % c("[3]", "36") + c("剩余次数 / 到期日，可清理用完的账号", "90"))
+        print(" %s  积分与余额明细   " % c("[4]", "36") + c("可用/累计积分 + 钱包明细，可只查指定号 / 存 JSON", "90"))
+        rule("-")
+        print(" %s  录入账号         " % c("[5]", "36") + c("手工填 token → accounts.json（同 uid 只补空）", "90"))
+        print(" %s  登录账号         " % c("[6]", "36") + c("手机号登录，token 自动写进 accounts.json（覆盖旧值）", "90"))
+        print(" %s  删除账号         " % c("[7]", "36") + c("按序号删掉一个号（token 一起删，留 .bak）", "90"))
+        print(" %s  换账号源         " % c("[8]", "36") + c("多个文件用逗号分隔", "90"))
+        print(" %s  返回上一级" % c("[0]", "90"))
+        rule("-")
+        choice = ask("选择", "2").strip().lower()
+        if choice in ("0", "q", "back", ""):
+            return source
+
+        if choice == "1":
+            do_overview(source, with_balance=False)
+            pause()
+        elif choice == "2":
+            do_overview(source, with_balance=True)
+            pause()
+        elif choice == "3":
+            do_quota_view(source)
+            pause()
+        elif choice == "4":
+            do_accounts(source)
+            pause()
+        elif choice == "5":
+            do_add()
+            pause()
+        elif choice == "6":
+            if do_login():
+                # 登录写的是账号库本身；仍然重拼一次，兼顾客人从别处换来的账号源
+                source = detect_source("")
+            pause()
+        elif choice == "7":
+            do_delete(source)
+            pause()
+        elif choice == "8":
+            new = ask("新的账号源（多个用逗号分隔）", source or "")
+            if new:
+                source = new
+        else:
+            print(c("没有这个选项：%s" % choice, "33"))
+            time.sleep(0.8)
+
+
+# 老名字保留：外部脚本/测试还在 import do_overview_menu
+def do_overview_menu(source: str) -> str:
+    return do_account_menu(source)
 
 
 def do_add() -> None:
@@ -458,6 +633,46 @@ def do_delete(source: str) -> None:
         print(c("已删除 %s（文件现有 %d 条，旧文件留了 .bak）" % (name, result["kept"]), "31"))
     else:
         print(c("没删到：%s" % name, "33"))
+
+
+def do_accounts(source: str) -> None:
+    """联网查积分 + 钱包余额：两个只读 GET，不发 score-send。
+
+    查到的积分会顺手写回余额基线，所以下次 check-balance 就有了「上次」可比。
+    """
+    if not source:
+        print(c("先有账号源（C:\\ilife798\\accounts.json）", "33"))
+        return
+
+    print()
+    print(bold("=== 账号积分与余额 ==="))
+    print("账号源: %s" % c(source, "36"))
+    rule("-")
+    print(" [1] 查全部账号（积分 + 钱包现金/赠送，默认）")
+    print(" [2] 只查指定账号（名字或 uid，逗号分隔）")
+    print(" [0] 返回")
+    rule("-")
+    choice = ask("选择", "1").strip().lower()
+    if choice in ("0", "q", ""):
+        return
+
+    argv = [PY, os.path.join(HERE, "ilife798_batch.py"), "accounts", "--source", source,
+            "--workers", "3", "--no-report"]
+    label = "accounts"
+    if choice == "2":
+        names = ask("账号名或 uid（逗号分隔，回车=全部）", "")
+        if names:
+            argv += ["--names", names]
+            label = "accounts --names %s" % names
+
+    print()
+    print(c("执行：%s（只读，不跑任务）" % label, "90"), flush=True)
+    code = subprocess.call(argv, cwd=HERE)
+    print()
+    if code == 0:
+        print(c("查询完成。", "32"))
+    else:
+        print(c("查询退出码 %d（有账号查失败：token 过期、会话过期或网关不通）" % code, "33"))
 
 
 def do_quota_view(source: str) -> None:
@@ -641,16 +856,11 @@ def render(source: str) -> None:
     rule("=")
     print(" %s  批量任务控制台   " % c("[1]", "32") + c("交互调参、选账号、跑批（最常用）", "90"))
     print(" %s  快速跑批         " % c("[2]", "32") + c("问 3 个问题直接跑，不进菜单", "90"))
-    print(" %s  账号总览         " % c("[3]", "36") + c("列出 uid / 通道 / 名字", "90"))
-    print(" %s  录入账号         " % c("[4]", "36") + c("手工 token → accounts.json", "90"))
-    print(" %s  登录账号         " % c("[5]", "36") + c("手机号登录，token 自动写进 accounts.json（覆盖旧值）", "90"))
-    print(" %s  单账号检查       " % c("[6]", "36") + c("probe：网关 / 盐 / token 是否可用", "90"))
-    print(" %s  自检             " % c("[7]", "36") + c("selftest，离线不联网", "90"))
+    print(" %s  账号管理         " % c("[3]", "32") + c("账号都在这里：余额 / 配额 / 录入 / 登录 / 删除 / 换源", "90"))
+    print(" %s  单账号检查       " % c("[4]", "36") + c("probe：网关 / 盐 / token 是否可用", "90"))
+    print(" %s  自检             " % c("[5]", "36") + c("selftest，离线不联网", "90"))
     print(" %s  余额增长         " % c("[b]", "36") + c("对比上次基线，看积分有没有真的到账（只读）", "90"))
-    print(" %s  配额与到期       " % c("[e]", "36") + c("看剩余次数/天数，清理用完的账号", "90"))
-    print(" %s  删除账号         " % c("[d]", "36") + c("按序号删掉一个号（token 一起删，留 .bak）", "90"))
-    print(" %s  打开账号目录     " % c("[8]", "36") + "C:\\ilife798")
-    print(" %s  换账号源         " % c("[s]", "36") + c("多个文件用逗号分隔", "90"))
+    print(" %s  打开账号目录     " % c("[6]", "36") + "C:\\ilife798")
     print(" %s  退出" % c("[0]", "90"))
     rule("-")
 
@@ -675,7 +885,9 @@ def main(argv: List[str]) -> int:
             print("\n已退出。")
             return 0
 
-        if choice in ("0", "q", "quit", "exit"):
+        # 退出只认 0 / quit / exit。q 不在退出集合里：它以前是「积分与余额」的快捷键，
+        # 现在按 q 会提示「已并进 [3] 账号总览」，而不是让人一脚踩空退出程序。
+        if choice in ("0", "quit", "exit"):
             print("已退出。")
             return 0
 
@@ -687,36 +899,24 @@ def main(argv: List[str]) -> int:
             elif choice == "2":
                 do_batch(source)
             elif choice == "3":
-                do_overview(source)
+                # 账号管理：看数据 + 录入/登录/删除/换源全在二级菜单里
+                source = do_account_menu(source)
                 pause()
             elif choice == "4":
-                do_add()
-                pause()
-            elif choice == "5":
-                if do_login():
-                    # 登录写的是账号库本身；仍然重拼一次，兼顾客人从别处换来的账号源
-                    source = detect_source(args.source)
-                pause()
-            elif choice == "6":
                 do_probe(source)
                 pause()
-            elif choice == "7":
+            elif choice == "5":
                 do_selftest()
                 pause()
             elif choice == "b":
                 do_balance(source)
                 pause()
-            elif choice == "e":
-                do_quota_view(source)
-                pause()
-            elif choice == "d":
-                do_delete(source)
-                pause()
-            elif choice == "8":
+            elif choice == "6":
                 do_open_dir()
-            elif choice == "s":
-                new = ask("新的账号源（多个用逗号分隔）", source)
-                source = new
+            elif choice in ("e", "q", "l", "d", "s"):
+                # 这些入口已经并进 [3] 账号管理：给个指路的提示，别让人以为按错了
+                print(c("录入 / 登录 / 删除 / 换源 / 配额 / 积分明细 都已经并进 [3] 账号管理，进去再选。", "33"))
+                time.sleep(1.2)
             else:
                 print(c("没有这个选项：%s" % choice, "33"))
                 time.sleep(0.8)
