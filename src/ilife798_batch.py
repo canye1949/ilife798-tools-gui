@@ -1084,7 +1084,7 @@ def cmd_run(args) -> int:
         _consume_quota(args, results)
 
     if not args.dry_run and results and not args.no_balance_state:
-        _save_balance_state(results, args.balance_state)
+        _report_points_delta(results, args.balance_state)
 
     if args.no_report:
         return 0
@@ -1117,41 +1117,68 @@ def cmd_run(args) -> int:
     return 0
 
 
-def _save_balance_state(results: List[AccountResult], path: Optional[str]) -> None:
-    """跑完把每个账号的余额写进基线，供 check-balance 对比「比上次多了多少」。
+def _report_points_delta(results: List[AccountResult], path: Optional[str]) -> None:
+    """跑批结束后自动显示积分增量：拿本轮跑完的累计积分和上次基线比，顺手把新基线写回去。
 
-    只写拿到真实余额的账号；查询失败的保留旧基线，避免一次抖动把数据冲掉。
+    只更新拿到真实累计积分的账号；没拿到数的保留旧基线，避免一次抖动把「上次」冲掉。
     """
     try:
         import ilife798_balance as balance
     except Exception as exc:
-        log("余额模块不可用，跳过基线写入：%s" % exc)
+        log("积分基线模块不可用，跳过增量显示：%s" % exc)
         return
+
     state = balance.load_state(path)
-    accounts = dict(state.get("accounts") or {})
-    updated = 0
+    previous = dict(state.get("accounts") or {})
+    rows: List[Dict[str, object]] = []
     for result in results:
-        if result.total is None or not result.uid:
-            continue
-        accounts[result.uid] = {
+        uid = str(result.uid or "")
+        old = dict(previous.get(uid) or {})
+        current = {
             "label": result.label,
-            "uid": result.uid,
+            "uid": uid,
             "channel": result.channel or "",
             "valid": None,
-            "total": int(result.total),
+            "total": None if result.total is None else int(result.total),
+            "error": "" if result.total is not None else "本轮没拿到累计积分",
+        }
+        status, delta = balance.compare(old or None, current)
+        current["status"] = status
+        current["delta"] = delta
+        current["previous_total"] = old.get("total")
+        rows.append(current)
+
+    print("\n===== 积分增量（对比上次基线） =====")
+    for line in balance.format_table(rows):
+        print(line)
+    print(balance.summary_line(rows))
+
+    accounts = dict(previous)
+    updated = 0
+    for row in rows:
+        uid = str(row.get("uid") or "")
+        if not uid or row.get("total") is None:
+            continue
+        accounts[uid] = {
+            "label": row.get("label") or "",
+            "uid": uid,
+            "channel": row.get("channel") or "",
+            "valid": row.get("valid"),
+            "total": int(row["total"]),
             "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "source": "batch",
         }
         updated += 1
     if not updated:
+        log("本轮没有拿到累计积分，积分基线未改动")
         return
     state["accounts"] = accounts
     state["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
     try:
         target = balance.save_state(state, path)
-        log("余额基线已更新 %d 个账号 → %s" % (updated, target))
+        log("积分基线已更新 %d 个账号 → %s" % (updated, target))
     except Exception as exc:
-        log("余额基线写入失败：%s" % exc)
+        log("积分基线写入失败：%s" % exc)
 
 
 def _build_check_client(args) -> Callable[[Dict[str, object]], object]:
@@ -1161,109 +1188,11 @@ def _build_check_client(args) -> Callable[[Dict[str, object]], object]:
     return factory
 
 
-def cmd_check_balance(args) -> int:
-    """单独检查余额增长：读一次服务端余额，和上一次的基线比。"""
-    _load_secrets(args)
-    import ilife798_balance as balance
-
-    files = list(args.accounts or [])
-    backups = list(args.import_backup or [])
-    if args.source:
-        extra_files, extra_backups = _classify_sources(args.source)
-        files += extra_files
-        backups += extra_backups
-    if not files and not backups:
-        raise SystemExit("至少给一个账号来源：--source / --accounts / --import-backup")
-
-    accounts = load_accounts(files, backups, args.names)
-    state_path = balance.resolve_state_path(args.state)
-    if args.reset:
-        balance.reset_state(state_path)
-        log("已清空基线 %s，本次全部按首次记录" % state_path)
-    state = balance.load_state(state_path)
-    log("载入 %d 个账号，基线 %d 个（%s）" % (len(accounts), len(state.get("accounts") or {}), state_path))
-
-    attempts = max(1, int(args.wait_attempts or 1))
-    interval_ms = max(0, int(args.wait_interval or 0))
-    results: List[Dict[str, object]] = []
-    for attempt in range(attempts):
-        results, state = balance.check_accounts(
-            _build_check_client(args),
-            accounts,
-            state=state,
-            workers=args.workers,
-            retries=POINTS_QUERY_ATTEMPTS,
-            retry_ms=POINTS_QUERY_RETRY_MS,
-            log_fn=log,
-        )
-        pending = balance.waiting(results) if args.expect_gain else []
-        if not pending or attempt + 1 >= attempts:
-            break
-        log(
-            "第 %d/%d 次检查：%d 个账号还没确认增长，%.0f 秒后重查"
-            % (attempt + 1, attempts, len(pending), interval_ms / 1000.0)
-        )
-        time.sleep(interval_ms / 1000.0)
-
-    print("\n===== 余额检查 =====")
-    for line in balance.format_table(results):
-        print(line)
-    print(balance.summary_line(results))
-
-    saved = ""
-    if not args.no_state:
-        try:
-            saved = balance.save_state(state, state_path)
-            log("基线已更新 → %s" % saved)
-        except Exception as exc:
-            log("基线写入失败：%s" % exc)
-
-    payload = balance.payload(results, state_path=saved or state_path, expect_gain=bool(args.expect_gain))
-
-    if args.json:
-        text = json.dumps(payload, ensure_ascii=False, indent=2)
-        if args.json == "-":
-            print(text)
-        else:
-            parent = os.path.dirname(os.path.abspath(args.json))
-            if parent and not os.path.isdir(parent):
-                os.makedirs(parent, exist_ok=True)
-            with open(args.json, "w", encoding="utf-8") as handle:
-                handle.write(text)
-            log("检查结果已写入 %s" % args.json)
-
-    if not args.no_report:
-        report = dict(payload)
-        report["mode"] = "check-balance"
-        report["workers"] = max(1, min(int(args.workers or 1), len(accounts) or 1))
-        report["dry_run"] = True
-        report["stopped"] = False
-        report["elapsed_ms"] = 0
-        report["total_gained"] = payload["summary"]["gained"]
-        try:
-            path, removed = reports.write_report(report, args.reports_dir, args.reports_keep, prefix="balance")
-            log("报告已写入 %s" % path)
-            if removed:
-                log("按上限清理旧报告 %d 份" % len(removed))
-        except Exception as exc:
-            log("报告写入失败：%s" % exc)
-
-    if args.expect_gain:
-        code = balance.evaluate(results, expect_gain=True)
-        if code == 2:
-            log("要求增长，但有账号余额没有变化")
-        elif code == 1:
-            log("要求增长，但有账号查询失败")
-        return code
-    return balance.evaluate(results, expect_gain=False)
-
-
 def cmd_accounts(args) -> int:
     """查账号积分 + 钱包余额（只读：两个 GET，不发 score-send）。
 
-    和 check-balance 的区别：
-        check-balance  只关心「比上次多了多少」，要基线才判得出来
-        accounts       关心「现在到底有多少」—— 积分 + 钱包现金/赠送一起列
+    只回答「现在到底有多少」：积分 + 钱包现金/赠送一起列；
+    「比上次多了多少」不在这里 —— 跑批结束会自动算好并显示积分增量。
 
     永远联网实时查：不读 balance-state.json 冒充查询结果，所以不会出现「上次的数」。
     """
@@ -1293,11 +1222,11 @@ def cmd_accounts(args) -> int:
         log_fn=log,
     )
     if not args.no_state:
-        # 顺手把查到的积分写回基线：下次 check-balance 就有了「上次」可比
+        # 顺手把查到的积分写回基线：下次跑批结束就有了「上次」可比
         state = balance.load_state(state_path)
         entries = dict(state.get("accounts") or {})
         for result in results:
-            # 基线里的 total 必须仍是 totalScore：check-balance 靠它算增量，
+            # 基线里的 total 必须仍是 totalScore：跑批的积分增量靠它算，
             # 换成可用积分会让「跑一轮该涨多少」全算错。
             if result.get("accumulated") is None or not result.get("uid"):
                 continue
@@ -1544,32 +1473,10 @@ def main(argv: Sequence[str]) -> int:
     s1.add_argument("--reports-keep", type=int, default=30, help="报告最多保留几份，0=不限，默认 30")
     s1.add_argument("--no-report", action="store_true", help="不写报告")
     s1.add_argument("--progress-lines", action="store_true", help="逐条打印进度行（通知正文格式）")
-    s1.add_argument("--balance-state", help="跑完把余额基线写到这个文件，默认同 check-balance")
-    s1.add_argument("--no-balance-state", action="store_true", help="不写余额基线")
+    s1.add_argument("--balance-state", help="积分基线文件（跑批结束按它算增量），默认 C:/ilife798/balance-state.json")
+    s1.add_argument("--no-balance-state", action="store_true", help="不读也不写积分基线（不显示对比上次的增量）")
     s1.set_defaults(func=cmd_run)
 
-    s2 = sub.add_parser("check-balance", help="检查各账号积分余额比上次是否增长（不跑任务、不发写请求）")
-    common(s2)
-    s2.add_argument("--accounts", nargs="*", default=[], help="accounts.json 路径，可多个")
-    s2.add_argument("--import-backup", action="append", default=[],
-                    help="直接导入 App 导出的备份 JSON（传 - 从标准输入读）")
-    s2.add_argument("--source", help="账号源，自动识别备份/数组，多个用逗号分隔")
-    s2.add_argument("--names", help="只检查指定账号，逗号分隔（名字或 uid）")
-    s2.add_argument("--workers", type=int, default=DEFAULT_CONCURRENCY, help="账号级并发数，默认 3")
-    s2.add_argument("--state", help="基线文件，默认 C:/ilife798/balance-state.json")
-    s2.add_argument("--no-state", action="store_true", help="只读不写：不更新基线（纯查询）")
-    s2.add_argument("--reset", action="store_true", help="先清空基线，全部按首次记录")
-    s2.add_argument("--expect-gain", action="store_true",
-                    help="要求每个账号都比上次增长；没增长退出码 2，查询失败退出码 1")
-    s2.add_argument("--wait-attempts", type=int, default=1,
-                    help="配合 --expect-gain：没确认增长时最多查几次，默认 1（不重试）")
-    s2.add_argument("--wait-interval", type=int, default=60_000,
-                    help="配合 --wait-attempts：两次检查间隔毫秒，默认 60000")
-    s2.add_argument("--json", nargs="?", const="-", help="把结果写成 JSON；不给值则打到标准输出")
-    s2.add_argument("--reports-dir", help="报告目录，默认 C:/ilife798/reports")
-    s2.add_argument("--reports-keep", type=int, default=30, help="报告最多保留几份，0=不限，默认 30")
-    s2.add_argument("--no-report", action="store_true", help="不写报告")
-    s2.set_defaults(func=cmd_check_balance)
 
     s3 = sub.add_parser("accounts", help="查账号积分 + 钱包余额（只读，不发 score-send）")
     common(s3)

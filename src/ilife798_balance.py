@@ -1,19 +1,19 @@
 # -*- coding: utf-8 -*-
-"""积分余额增长检查：把「这次比上次多了多少分」做成可判定的一步。
+"""积分基线：把每个账号的 totalScore 落成一份文件，跑批结束时用来自动算增量。
 
-批量跑批自己的到账核验只覆盖「本轮开始 → 本轮结束」这一小段窗口，进程一退就没了。
-这个模块把每个账号的 totalScore 落成一份基线文件（默认 C:/ilife798/balance-state.json），
-下一次检查时比较同一通道的增量，于是能回答一个跑批回答不了的问题：
+跑批自己的到账核验只覆盖「本轮开始 → 本轮结束」这一小段窗口，进程一退就没了；
+基线把这批数字留下来，下次跑批结束就能回答跑批回答不了的问题：
 
-    昨天的任务到底有没有真的到账？
+    从上次跑批到现在，这个号到底涨了多少？
 
     UP    增长，给出 +N
     SAME  没变（服务端还没结算，或任务被过滤没跑成）
     DOWN  下降（被扣分，或者换了通道导致口径不同）
     NEW   首次建立基线，没有可比对象
-    ERROR 查询失败（token 过期、网关不通…）
+    ERROR 本轮没拿到累计积分（token 过期、网关不通…）
 
-状态文件按 uid 索引；查询失败的账号保留上一次的好数据，不要让一次网络抖动把基线冲掉。
+状态文件按 uid 索引；没拿到数的账号保留上一次的好数据，别让一次网络抖动把基线冲掉。
+写入用 .tmp + os.replace 原子替换，中途被杀不会留下半个 JSON。
 """
 
 from __future__ import annotations
@@ -21,10 +21,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Dict, List, Optional, Tuple
-
-from ilife798_pc import CODE_RATE_LIMITED, ApiError, SessionExpired, token_pairs
+from typing import Dict, List, Optional, Tuple
 
 VERSION = 1
 
@@ -43,9 +40,6 @@ STATUS_LABELS = {
     STATUS_DOWN: "下降",
     STATUS_ERROR: "查询失败",
 }
-
-# 这几个状态说明「还不能判定增长」，--wait 时值得再查一次
-PENDING_STATUSES = (STATUS_SAME, STATUS_DOWN, STATUS_ERROR)
 
 
 # ---------------------------------------------------------------- 状态文件
@@ -66,7 +60,7 @@ def empty_state() -> Dict[str, object]:
 
 
 def load_state(path: Optional[str] = None) -> Dict[str, object]:
-    """读基线。文件不存在、损坏、格式不对都退化成空基线，别让检查整个挂掉。"""
+    """读基线。文件不存在、损坏、格式不对都退化成空基线，别让跑批整个挂掉。"""
     target = resolve_state_path(path)
     if not os.path.isfile(target):
         return empty_state()
@@ -97,82 +91,7 @@ def save_state(state: Dict[str, object], path: Optional[str] = None) -> str:
     return target
 
 
-def reset_state(path: Optional[str] = None) -> str:
-    """清掉基线：下一次检查全部按 NEW 重新记录。"""
-    target = resolve_state_path(path)
-    if os.path.isfile(target):
-        try:
-            os.remove(target)
-        except OSError:
-            pass
-    return target
-
-
-def state_entry(result: Dict[str, object]) -> Dict[str, object]:
-    """把一次成功的读取转成要落盘的基线条目。"""
-    return {
-        "label": result.get("label") or "",
-        "uid": str(result.get("uid") or ""),
-        "channel": result.get("channel") or "",
-        "valid": result.get("valid"),
-        "total": int(result["total"]) if result.get("total") is not None else None,
-        "checked_at": result.get("checked_at") or time.strftime("%Y-%m-%d %H:%M:%S"),
-    }
-
-
-# ---------------------------------------------------------------- 读取 / 比较
-
-
-def read_points(
-    client,
-    account: Dict[str, object],
-    retries: int = 2,
-    retry_ms: int = 5_000,
-    sleep: Callable[[float], None] = time.sleep,
-) -> Dict[str, object]:
-    """读账号当前积分，App 通道优先 —— 与批量到账核验 _points_or_none 的口径保持一致。"""
-    label = str(account.get("name") or account.get("uid") or "账号")
-    uid = str(account.get("uid") or "")
-    errors: List[str] = []
-    for token, is_app in token_pairs(account):
-        channel = "app" if is_app else "mini"
-        for attempt in range(max(1, retries)):
-            try:
-                data = client.points(token, is_app)
-            except SessionExpired as exc:
-                errors.append("%s 会话过期：%s" % (channel, exc))
-                break
-            except ApiError as exc:
-                errors.append("%s %s" % (channel, exc))
-                if exc.code == CODE_RATE_LIMITED and attempt + 1 < max(1, retries):
-                    sleep(max(0, retry_ms) / 1000.0)
-                    continue
-                break
-            except Exception as exc:
-                errors.append("%s %s" % (channel, exc))
-                break
-            total = (data or {}).get("total")
-            if total is None:
-                errors.append("%s 响应里没有 totalScore" % channel)
-                break
-            return {
-                "label": label,
-                "uid": uid,
-                "channel": channel,
-                "valid": (data or {}).get("valid"),
-                "total": int(total),
-                "error": "",
-                "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-            }
-    return {
-        "label": label,
-        "uid": uid,
-        "channel": "",
-        "valid": None,
-        "total": None,
-        "error": "；".join(errors) or "没有可用 token",
-        "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-    }
+# ---------------------------------------------------------------- 比较
 
 
 def compare(previous: Optional[Dict[str, object]], current: Dict[str, object]) -> Tuple[str, Optional[int]]:
@@ -190,71 +109,6 @@ def compare(previous: Optional[Dict[str, object]], current: Dict[str, object]) -
     if delta == 0:
         return STATUS_SAME, 0
     return STATUS_DOWN, delta
-
-
-def check_accounts(
-    client_factory: Callable[[Dict[str, object]], object],
-    accounts: List[Dict[str, object]],
-    state: Optional[Dict[str, object]] = None,
-    workers: int = 3,
-    retries: int = 2,
-    retry_ms: int = 5_000,
-    log_fn: Optional[Callable[[str], None]] = None,
-) -> Tuple[List[Dict[str, object]], Dict[str, object]]:
-    """并发查所有账号，与 state 里的基线比较；返回 (按输入顺序的结果, 新 state)。
-
-    查询失败的账号保留旧基线条目，这样下次还能跟最后一次好数据比。
-    """
-    base_state = state or empty_state()
-    previous_accounts = dict(base_state.get("accounts") or {})
-    slots = max(1, min(int(workers or 1), len(accounts) or 1))
-
-    def one(account: Dict[str, object]) -> Dict[str, object]:
-        previous = previous_accounts.get(str(account.get("uid") or "")) or None
-        current = read_points(client_factory(account), account, retries=retries, retry_ms=retry_ms)
-        status, delta = compare(previous, current)
-        current["status"] = status
-        current["delta"] = delta
-        current["previous_total"] = (previous or {}).get("total")
-        current["previous_channel"] = (previous or {}).get("channel")
-        if log_fn:
-            log_fn(
-                "%s %s：%s%s"
-                % (
-                    current.get("label"),
-                    STATUS_LABELS.get(status, status),
-                    current.get("total") if current.get("total") is not None else "-",
-                    ("（%+d）" % delta) if delta else "",
-                )
-            )
-        return current
-
-    if slots == 1 or len(accounts) <= 1:
-        results = [one(account) for account in accounts]
-    else:
-        with ThreadPoolExecutor(max_workers=slots) as pool:
-            results = list(pool.map(one, accounts))
-
-    new_accounts: Dict[str, object] = {}
-    for result in results:
-        uid = str(result.get("uid") or "")
-        if not uid:
-            continue
-        if result.get("total") is not None:
-            new_accounts[uid] = state_entry(result)
-        elif uid in previous_accounts:
-            new_accounts[uid] = previous_accounts[uid]
-    new_state = {
-        "version": VERSION,
-        "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "accounts": new_accounts,
-    }
-    return results, new_state
-
-
-def waiting(results: List[Dict[str, object]]) -> List[Dict[str, object]]:
-    """还需要再等一等的账号：没增长、下降或查询失败。"""
-    return [r for r in results if r.get("status") in PENDING_STATUSES]
 
 
 # ---------------------------------------------------------------- 输出
@@ -280,7 +134,7 @@ def _cell(value: object) -> str:
 
 def format_table(results: List[Dict[str, object]]) -> List[str]:
     """人读的表格；字段顺序固定，宽度按内容算。"""
-    headers = ["账号", "通道", "当前余额", "上次", "增量", "状态", "备注"]
+    headers = ["账号", "通道", "当前积分", "上次", "增量", "状态", "备注"]
     rows: List[List[str]] = []
     for result in results:
         delta = result.get("delta")
@@ -334,30 +188,3 @@ def summary_line(results: List[Dict[str, object]]) -> str:
         stats["failed"],
         stats["gained"],
     )
-
-
-def payload(
-    results: List[Dict[str, object]],
-    state_path: str = "",
-    expect_gain: bool = False,
-) -> Dict[str, object]:
-    return {
-        "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "state_path": state_path,
-        "expect_gain": bool(expect_gain),
-        "summary": summarize(results),
-        "accounts": results,
-    }
-
-
-def evaluate(results: List[Dict[str, object]], expect_gain: bool = False) -> int:
-    """退出码：0 正常；1 有账号查询失败；2 要求增长但有账号没增长。"""
-    if not expect_gain:
-        return 0
-    if not results:
-        return 1
-    if any(r.get("status") == STATUS_ERROR for r in results):
-        return 1
-    if any(r.get("status") in (STATUS_SAME, STATUS_DOWN) for r in results):
-        return 2
-    return 0

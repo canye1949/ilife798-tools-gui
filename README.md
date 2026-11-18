@@ -14,11 +14,11 @@ ILife798 App「积分任务」链路的 PC 移植版：纯 Python 标准库，�
 | `src/ilife798_quota.py` | 账号配额：可运行次数 `runs_left` 与到期日 `expires_at` |
 | `src/ilife798_store.py` | 账号文件读写：按 uid 合并 / 覆盖 token、原子落盘、写前留 `.bak` |
 | `src/ilife798_reports.py` | 报告落盘与保留份数 |
-| `src/ilife798_balance.py` | 积分余额增长检查：基线落盘 + 与上次对比，判定 UP / SAME / DOWN |
+| `src/ilife798_balance.py` | 积分基线：跑批结束自动对比上次 `totalScore` 算增量（UP / SAME / DOWN / NEW / ERROR） |
 | `src/ilife798_menu.py` | 交互式控制台（本机用） |
 | `src/ilife798_launch.py` | 统一启动器（本机用，Windows 友好） |
 | `src/accounts.example.json` | 账号配置模板 |
-| `tests/` | 离线测试：单元、mock 端到端、多账号并发、配额、登录轮次、余额增长 |
+| `tests/` | 离线测试：单元、mock 端到端、多账号并发、配额、登录轮次、积分增量 |
 | `.github/workflows/ilife798.yml` | GitHub Actions：push/PR 跑测试，定时/手动跑任务 |
 
 ## 本地跑
@@ -75,11 +75,10 @@ python src/ilife798_pc.py login --phone 13800000000 --no-save
 | 一级菜单 | 说明 |
 |---|---|
 | `[1] 批量任务控制台` | 交互调参、选账号、跑批 |
-| `[2] 快速跑批` | 问 3 个问题直接跑，跑完提示「回 [3] 看本轮到账」 |
+| `[2] 快速跑批` | 问 3 个问题直接跑，跑完直接打印各账号积分增量 |
 | `[3] 账号管理` | **二级菜单**（见下表）：看余额 / 配额 / 录入 / 登录 / 删除 / 换源 |
 | `[4] 单账号检查` | probe：网关 / 盐 / token 是否可用 |
 | `[5] 自检` | selftest，离线不联网 |
-| `[b] 余额增长` | 对比上次基线，看积分有没有真的到账（只读） |
 | `[6] 打开账号目录` | 打开 `C:\ilife798` |
 
 `[3] 账号管理` 二级菜单，八个入口共用同一批账号：
@@ -141,7 +140,7 @@ python src/ilife798_batch.py accounts --source accounts.json --json out.json
 
 实测同一个号 `validScore=9565` / `totalScore=43235` —— 两者差 4 倍多。
 **表格主列、汇总、报告一律用可用积分**；累计积分单独一列，不做「累计 − 已用」之类的减法猜测。
-到账核验（check-balance / 跑批增量）仍然用 `totalScore`，因为算「这一轮涨了多少」必须看累计值的差。
+到账核验（跑批增量）仍然用 `totalScore`，因为算「这一轮涨了多少」必须看累计值的差。
 
 钱包字段（对齐 `IlifeApi.kt` 的 `getWalletOwner` / `parseWallet`）：
 
@@ -157,8 +156,8 @@ python src/ilife798_batch.py accounts --source accounts.json --json out.json
 - 钱包端点只认 App 通道头（`ApplicationType: 1,1`），所以优先用 `app_token`；
   只有 `mini_token` 的号会退回用它，查不到就在备注里写原因；
 - 积分和钱包分开容错：一个挂了另一个照样出数，失败原因写在备注列；
-- 查到的积分会顺手写回 `balance-state.json`（存的是 `totalScore`，跟 check-balance 同口径），
-  所以「查一次 → check-balance」天然接上；不想要这个副作用就加 `--no-state`；
+- 查到的积分会顺手写回 `balance-state.json`（存的是 `totalScore`，跟跑批增量同口径），
+  所以「查一次 → 下次跑批」天然接上；不想要这个副作用就加 `--no-state`；
 - 启动器里走 `[3] 账号管理 → [4] 积分与余额明细` 是同一功能的交互入口（查全部 / 只查指定账号 / 存 JSON）。
 
 ## 删除账号
@@ -178,36 +177,25 @@ python src/ilife798_menu.py delete --phone 1380000 --dry-run   # 先预览，不
 - `--dry-run` 只算不写，适合先看清楚会删哪几条；
 - 启动器 `[d]` 只处理普通数组格式的账号文件，App 备份 `backup.json`（对象格式）永远不改写。
 
-## 积分余额增长检查
+## 积分增量（跑批结束自动显示）
 
-批量跑批自带的「到账核验」只看「本轮开始 → 本轮结束」，进程退出就没了。这个功能把每个账号的
-`totalScore` 落成基线文件（默认 `C:/ilife798/balance-state.json`），下次检查时比较同一通道的增量，
-所以能回答跑批回答不了的问题：**昨天的任务到底有没有真的到账。**
-
-```bash
-# 看一眼各账号比上次多了多少（不跑任务、不发任何写请求）
-python src/ilife798_batch.py check-balance --source accounts.json
-
-# 要求每个账号都必须增长：没增长退出码 2，查询失败退出码 1（可以塞进脚本里当断言）
-python src/ilife798_batch.py check-balance --source accounts.json --expect-gain
-
-# 刚跑完任务，服务端可能还没结算：最多查 3 次，每次间隔 60 秒
-python src/ilife798_batch.py check-balance --source accounts.json --expect-gain \
-    --wait-attempts 3 --wait-interval 60000
-
-# 其他开关：--no-state 只读不写基线 / --reset 清空基线 / --json out.json 输出机器可读结果
-```
-
-输出示例：
+跑批自己的「到账核验」只看「本轮开始 → 本轮结束」，进程一退就没了；而「昨天跑的那轮到底有没有真的到账」
+要跨轮才看得出来。所以每个账号的 `totalScore` 会落成基线文件（默认 `C:/ilife798/balance-state.json`）：
+**跑批结束自动拿本轮结果和基线比一遍，打印每个账号、每个通道的增量，再把新基线写回去**，不用另外执行检查命令。
 
 ```
-===== 余额检查 =====
-账号  通道  当前余额  上次  增量  状态      备注
-----  ----  --------  ----  ----  --------  ----
-甲    app   545       500   +45   增长
-乙    app   335       300   +35   增长
-丙    mini  200       200   +0    未变
-共 3 个账号：增长 2 · 未变 1 · 下降 0 · 首次基线 0 · 失败 0，合计 +80 分
+===== 汇总 =====
+甲：获得 30 分
+合计：30 分，耗时 41.2 秒
+
+===== 积分增量（对比上次基线） =====
+账号  通道  当前积分  上次  增量  状态      备注
+----  ----  --------  ----  ----  --------  ------------------
+甲    app   1030      1000  +30   增长
+乙    mini  500       500   +0    未变
+丙    app   5         -     -     首次基线
+丁    -     -         -     -     查询失败  本轮没拿到累计积分
+共 4 个账号：增长 1 · 未变 1 · 下降 0 · 首次基线 1 · 失败 1，合计 +30 分
 ```
 
 状态含义：
@@ -218,15 +206,13 @@ python src/ilife798_batch.py check-balance --source accounts.json --expect-gain 
 | `SAME` | 没变：任务没跑成，或服务端还没结算 |
 | `DOWN` | 下降：被扣分，或换了通道导致口径不同 |
 | `NEW` | 首次记录 / 上次通道与本次不同（两条通道的 total 不能互相减） |
-| `ERROR` | 查询失败（token 过期、网关不通），**保留上次基线**不被一次抖动冲掉 |
+| `ERROR` | 本轮没拿到累计积分（token 过期、网关不通），**保留上次基线**不被一次抖动冲掉 |
 
 另外：
 
-- 跑批成功后会自动把每个账号跑完时的余额写回基线（`--no-balance-state` 可关闭，`--dry-run` 不写），
-  所以「跑任务 → 下次 check-balance」天然连成一条链。
+- 只在真跑（非 `--dry-run`）且确实有账号跑完时才算增量；`--no-balance-state` 连基线都不读写，只打印「汇总」；
+- 基线按 uid 索引，没拿到数的账号保留旧基线；基线文件路径可用 `--balance-state` 指定；
 - 基线写入是原子替换（`.tmp` + `os.replace`），中途被杀不会留下半个 JSON。
-- 启动器菜单 `[b] 余额增长` 是同一功能的交互入口，进去可选：检查对比 / 要求增长 /
-  只读查看 / 清空基线，跑批前后都能直接用。
 
 ## 部署到 GitHub Actions
 

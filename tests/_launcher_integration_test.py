@@ -1,16 +1,17 @@
 # -*- coding: utf-8 -*-
-"""启动器集成：菜单里的 [5] 登录 / [b] 余额 真的能落盘、能被后续入口看到。
+"""启动器集成：菜单里的 [5] 登录真的能落盘、能被后续入口看到；余额增长入口已删除。
 
 锁住这几条以前会悄悄坏掉的行为：
     登录/录入直接写账号库 accounts.json；detect_source 认账号库并把老的 extra.json 当历史数据并入
     do_login 成功后 token 在文件里，且返回值告诉调用方「源变了」
-    do_balance 子菜单四个选项各自拼出正确命令
+    一级菜单不再有 [b] 余额增长：增量改由跑批结束自动打印
 """
-import json, os, sys, tempfile
+import contextlib, io, json, os, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 
+import ilife798_batch as batch
 import ilife798_launch as launch
 import ilife798_menu as menu
 import ilife798_pc as pc
@@ -138,49 +139,17 @@ fake_ask.seq = ["13800000001", "1", ""]
 check("登录失败返回 False", launch.do_login(), False)
 
 
-# ---------------------------------------------------------------- 5. do_balance 子菜单拼命令
-calls = []
+# ---------------------------------------------------------------- 5. 余额增长入口已删除，增量改在跑批结束自动显示
+check("启动器不再有 do_balance", hasattr(launch, "do_balance"), False)
+check("跑批不再有 check-balance 子命令", callable(getattr(batch, "cmd_check_balance", None)), False)
+out_buf = io.StringIO()
+with contextlib.redirect_stdout(out_buf):
+    launch.render(ACCOUNTS)
+menu_text = out_buf.getvalue()
+check("一级菜单不再列余额增长", "余额增长" in menu_text, False)
+check("快速跑批入口还在", "[2]" in menu_text, True)
+check("账号管理入口还在", "[3]" in menu_text, True)
 
-
-class FakeProc:
-    @staticmethod
-    def call(argv, cwd=None):
-        calls.append(list(argv))
-        return 0
-
-
-launch.subprocess = FakeProc
-
-for pick, expect_args in (
-    ("1", ["--source"]),
-    ("2", ["--expect-gain"]),
-    ("3", ["--no-state"]),
-    ("4", ["--reset"]),
-):
-    calls.clear()
-    fake_ask.seq = [pick] + (["y"] if pick == "4" else [])
-    launch.do_balance(ACCOUNTS)
-    argv = calls[-1] if calls else []
-    check("选项 %s 调用 check-balance" % pick, "check-balance" in argv, True)
-    for token in expect_args:
-        check("选项 %s 带 %s" % (pick, token), token in argv, True)
-    check("选项 %s 都带 --source" % pick, "--source" in argv, True)
-
-calls.clear()
-fake_ask.seq = ["1"]
-launch.do_balance("")
-check("没有账号源时不执行", calls, [])
-
-# 退出子菜单不执行
-calls.clear()
-fake_ask.seq = ["0"]
-launch.do_balance(ACCOUNTS)
-check("选 0 不执行", calls, [])
-
-# 清空基线需要二次确认
-calls.clear()
-fake_ask.seq = ["4", "n"]
-launch.do_balance(ACCOUNTS)
 # ---------------------------------------------------------------- 6. 一级菜单只剩 [3] 账号管理
 seq_backup = launch.ask
 import builtins

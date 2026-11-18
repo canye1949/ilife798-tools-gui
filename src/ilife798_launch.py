@@ -254,10 +254,6 @@ def do_batch(source: str) -> None:
     code = subprocess.call(argv, cwd=HERE)
     if code:
         print(c("跑批退出码 %d" % code, "33"))
-    elif not dry:
-        # 跑批结束会把余额写进基线，这时查一次就能看到「本轮到账多少」
-        print()
-        print(c("余额基线已更新。想看本轮到账多少：回菜单按 [b] 余额增长。", "32"))
 
 
 def _mask_phone(account: Dict[str, object]) -> str:
@@ -638,7 +634,7 @@ def do_delete(source: str) -> None:
 def do_accounts(source: str) -> None:
     """联网查积分 + 钱包余额：两个只读 GET，不发 score-send。
 
-    查到的积分会顺手写回余额基线，所以下次 check-balance 就有了「上次」可比。
+    查到的积分会顺手写回余额基线，所以下次跑批结束就有了「上次」可比。
     """
     if not source:
         print(c("先有账号源（C:\\ilife798\\accounts.json）", "33"))
@@ -768,67 +764,6 @@ def do_probe(source: str) -> None:
     pc.cmd_probe(args)
 
 
-def do_balance(source: str) -> None:
-    """余额增长检查：读一次服务端余额，和上次的基线比。
-
-    只读：不跑任务、不发 score-send。基线默认 C:/ilife798/balance-state.json，
-    跑批 [2] 结束后会自动写，所以「跑完再查」就能看到 +N。
-    """
-    if not source:
-        print(c("先有账号源（C:\\ilife798\\backup.json 或 accounts.json）", "33"))
-        return
-
-    import ilife798_balance as balance
-
-    state_path = balance.resolve_state_path(None)
-    state = balance.load_state(state_path)
-    print()
-    print(bold("=== 余额增长 ==="))
-    print("账号源: %s" % c(source, "36"))
-    print("基线  : %s（%d 个账号%s）" % (
-        c(state_path, "90"), len(state.get("accounts") or {}),
-        "，" + c(state["updated_at"], "90") if state.get("updated_at") else "，还没有记录"))
-    rule("-")
-    print(" [1] 检查余额（对比上次，默认）")
-    print(" [2] 检查并要求增长（没增长算失败，不做任务不会变）")
-    print(" [3] 只查一次不更新基线（纯查看）")
-    print(" [4] 清空基线重新记录")
-    print(" [0] 返回")
-    rule("-")
-    choice = ask("选择", "1").strip().lower()
-    if choice in ("0", "q", ""):
-        return
-
-    argv = [PY, os.path.join(HERE, "ilife798_batch.py"), "check-balance",
-            "--source", source, "--workers", "3", "--no-report"]
-    label = "check-balance"
-    if choice == "2":
-        argv.append("--expect-gain")
-        label = "check-balance --expect-gain"
-    elif choice == "3":
-        argv.append("--no-state")
-        label = "check-balance --no-state"
-    elif choice == "4":
-        if ask("确认清空基线？下次全部按首次记录 y/n", "n").lower() not in ("y", "yes", "是"):
-            print(c("已取消", "33"))
-            return
-        argv.append("--reset")
-        label = "check-balance --reset"
-
-    print()
-    print(c("执行：%s（只读，不跑任务）" % label, "90"), flush=True)
-    code = subprocess.call(argv, cwd=HERE)
-    print()
-    if code == 0:
-        print(c("余额检查完成。", "32"))
-    elif code == 2:
-        print(c("有账号余额没有变化（--expect-gain 语义：任务可能没跑成，或服务端还没结算）。", "33"))
-        print(c("刚跑完任务的话可以过几分钟再查一次；服务端结算有延迟。", "90"))
-    else:
-        print(c("余额检查退出码 %d（有账号查询失败：token 过期或网关不通）" % code, "33"))
-    print(c("基线：%s" % balance.resolve_state_path(None), "90"))
-
-
 def do_selftest() -> None:
     argv = [PY, os.path.join(HERE, "ilife798_batch.py"), "selftest"]
     code = subprocess.call(argv, cwd=HERE)
@@ -859,7 +794,6 @@ def render(source: str) -> None:
     print(" %s  账号管理         " % c("[3]", "32") + c("账号都在这里：余额 / 配额 / 录入 / 登录 / 删除 / 换源", "90"))
     print(" %s  单账号检查       " % c("[4]", "36") + c("probe：网关 / 盐 / token 是否可用", "90"))
     print(" %s  自检             " % c("[5]", "36") + c("selftest，离线不联网", "90"))
-    print(" %s  余额增长         " % c("[b]", "36") + c("对比上次基线，看积分有没有真的到账（只读）", "90"))
     print(" %s  打开账号目录     " % c("[6]", "36") + "C:\\ilife798")
     print(" %s  退出" % c("[0]", "90"))
     rule("-")
@@ -907,9 +841,6 @@ def main(argv: List[str]) -> int:
                 pause()
             elif choice == "5":
                 do_selftest()
-                pause()
-            elif choice == "b":
-                do_balance(source)
                 pause()
             elif choice == "6":
                 do_open_dir()
