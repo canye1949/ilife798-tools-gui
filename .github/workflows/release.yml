@@ -44,6 +44,7 @@ jobs:
           $env:PYTHONUTF8 = '1'
           python src/ilife798_pc.py selftest
           python src/ilife798_batch.py selftest
+          python src/ilife798_env.py --offline --quiet
 
       - name: 组装启动器目录并压缩
         shell: pwsh
@@ -51,7 +52,7 @@ jobs:
           $tag = '${{ steps.ver.outputs.tag }}'
           $stage = 'build/ilife798-tools'
           New-Item -ItemType Directory -Force -Path "$stage/tools" | Out-Null
-          Copy-Item 'run.bat','run-menu.bat' -Destination $stage
+          Copy-Item 'run.bat','run-menu.bat','setup.bat' -Destination $stage
           Copy-Item 'README.md' -Destination $stage
           Copy-Item 'RELEASE-NOTE.txt' -Destination "$stage/使用说明.txt"
           if (-not (Test-Path "$stage/使用说明.txt")) { Copy-Item 'RELEASE-NOTE.txt' -Destination "$stage/USAGE.txt" }

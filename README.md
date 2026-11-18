@@ -3,7 +3,24 @@
 ILife798 App「积分任务」链路的 PC 移植版：纯 Python 标准库，无第三方依赖，跑在 Python 3.8+（CI 用 3.11）。
 不包含设备控制，只保留 **登录 → 拉任务 → 每日签到 → 逐轮执行 → 到账核验**。
 
-配套的 GitHub Actions 工作流已经把「每天定时跑一遍」和「离线测试」都接好了。
+配套的 GitHub Actions 工作流已经把「每天定时跑一遍」「离线测试」和「每次推送自动发 release」都接好了。
+
+第一次用先双击 `setup.bat` 做环境自检与自动补全，再双击 `run.bat` 进菜单。
+
+## 致敬
+
+本项目的一切都建立在原项目之上：
+
+**[ilife798/ilife798](https://github.com/ilife798/ilife798)** —— 慧生活 798 三方端。
+接口路径、签名算法（`md5(adId + bucket + token[-8:] + uid[-8:] + salt)`）、双通道的
+`ApplicationType` 与版本号配对、任务列表结构、签到与到账核验的语义，全部来自它；
+这里的 Python 只是把同一套协议换了个运行时重写，**没有它就没有这份代码**。
+原项目本身也标注了它感谢 [Jursin](https://github.com/Jursin) 的工作 —— 这条链路上的贡献都值得被记住。
+
+如果你在找功能完整、带设备控制的原版客户端，请直接去用原项目；
+这份仓库只做一件事：把「登录 → 拉任务 → 签到 → 逐轮执行 → 到账核验」搬到 PC 上跑批。
+
+> 协议与接口的著作权归原作者；本仓库仅做学习与自用层面的移植，不含任何破解或绕过授权的内容。
 
 ## 目录
 
@@ -19,11 +36,39 @@ ILife798 App「积分任务」链路的 PC 移植版：纯 Python 标准库，�
 | `src/ilife798_launch.py` | 统一启动器（本机用，Windows 友好） |
 | `src/accounts.example.json` | 账号配置模板 |
 | `tests/` | 离线测试：单元、mock 端到端、多账号并发、配额、登录轮次、积分增量 |
+| `src/ilife798_env.py` | 运行环境自检 + 自动补全（Python 版本 / 编码 / 标准库 / 目录 / 账号文件 / 网关） |
+| `setup.bat` | 双击做环境自检，能补的自动补 |
 | `.github/workflows/ilife798.yml` | GitHub Actions：push/PR 跑测试，定时/手动跑任务 |
 | `.github/workflows/release.yml` | 发版：每次推 main 自动打包带启动脚本的 release |
 | `run.bat` / `run-menu.bat` | 便携启动脚本（放进 release 压缩包，双击即用） |
 | `RELEASE-NOTE.txt` | 压缩包里的使用说明，发版时改名成 `使用说明.txt` |
 
+## 环境自检 / 自动补全
+
+第一次用（或者换了台机器）先跑 `setup.bat`：它会把能自动修的都修掉，修不了的写成待办告诉你。
+
+```bash
+python src/ilife798_env.py            # 检查 + 自动补全（默认联网探一下网关）
+python src/ilife798_env.py --offline  # 不探网关，纯本地检查
+python src/ilife798_env.py --quiet    # 只靠退出码（0 正常 / 1 已修复 / 2 有阻塞）
+```
+
+| 检查项 | 查什么 | 能自动补吗 |
+|---|---|---|
+| `python` | 解释器 ≥ 3.8（唯一硬门槛，不满足退出码 2） | 不行，会给下载地址 |
+| `encoding` | 控制台编码 / `PYTHONUTF8`，决定中文会不会乱码 | 会，生成 `env.bat` |
+| `stdlib` | `urllib` / `json` / `hashlib` / `ssl` / `threading` … 是否齐全 | 不行，说明该重装 Python |
+| `modules` | 同目录 9 个 `ilife798_*.py` 在不在（压缩包解没解全） | 不行，提示重新解压 |
+| `data dir` / `reports` | `C:/ilife798` 与报告目录能建能写 | 会，直接建出来 |
+| `accounts.json` | 存在且是合法 JSON；空数组算合法但会提示 | 会，建一个空模板 |
+| `balance-state.json` | 积分基线完好 | 会，损坏的挪成 `.broken` 再重建 |
+| `env.bat` | UTF-8 三件套启动脚本 | 会，每次覆盖写 |
+| `network` | 网关 `i.ilife798.com:443` TLS 握手 | 不需要修，连不上只算提示 |
+
+检查结果同时落到 `C:/ilife798/env-report.json`（含 Python 版本、可执行路径、逐项明细），
+排查「为什么这台机器跑不起来」时先看这个文件。
+
+`setup.bat` 就是包着它的一层：设好 UTF-8、找不到 `tools/` 就退回 `src/`、跑完 `pause` 不闪退。
 ## 本地跑
 
 ```bash

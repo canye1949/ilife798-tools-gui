@@ -3,30 +3,48 @@ ILife798 工具包（启动器版）
 
 目录结构
 -------------------------------------
+  setup.bat          第一次用先双击：环境自检 / 自动补全（建目录、账号模板、env.bat）
   run.bat            双击 -> 主菜单（跑批 / 账号管理 / 自检 ...）
   run-menu.bat       双击 -> 直接进批量任务控制台
   tools\             程序本体（纯标准库，Python 3.8+）
-  README.md          完整说明（菜单、账号文件、积分增量、Actions 部署）
+  README.md          完整说明（菜单、账号文件、积分增量、发版、致敬原项目）
 
 开箱步骤
 -------------------------------------
   1. 装 Python 3.8+（勾选 Add python.exe to PATH）
-  2. 双击 run.bat
-  3. 账号管理 -> [6] 登录账号，或 [5] 录入账号（token 直接写 accounts.json）
-  4. 回主菜单 [2] 快速跑批
+  2. 双击 setup.bat，等各项都显示 OK
+  3. 双击 run.bat 进菜单
+  4. 账号管理 -> [6] 登录账号，或 [5] 录入账号（token 直接写 accounts.json）
+  5. 回主菜单 [2] 快速跑批
+
+setup.bat 会补什么
+-------------------------------------
+  - 建 C:\ilife798 与 reports 目录
+  - accounts.json 不存在就放一个空模板
+  - balance-state.json 损坏就挪成 .broken 再重建
+  - 生成 env.bat（UTF-8 三件套，防中文乱码）
+  - 写 env-report.json（逐项明细，排查用）
+  修不了的情况（Python 太老 / 缺标准库 / 压缩包没解全）会直接告诉你怎么办。
 
 账号与数据落在 C:\ilife798\
 -------------------------------------
   accounts.json        账号库（登录/录入的落盘目标，同 uid 覆盖旧 token）
   balance-state.json   积分基线（跑批结束按它算「比上次多了多少」）
   reports\             每轮跑批的报告，默认最多保留 30 份
+  env.bat              UTF-8 环境（setup.bat 自动生成）
+  env-report.json      最近一次环境自检的明细
 
 跑完看哪里
 -------------------------------------
   跑批结束先打「汇总」，紧接着自动打「积分增量（对比上次基线）」：
   每个账号一行，当前积分 / 上次 / 增量 / 状态（增长·未变·下降·首次基线·查询失败）。
 
+致谢
+-------------------------------------
+  接口与签名协议来自原项目 https://github.com/ilife798/ilife798 （慧生活 798 三方端），
+  没有它就没有这份移植；原项目本身也感谢 https://github.com/Jursin 的工作。
+
 升级
 -------------------------------------
-  下载新的 release 压缩包，解压覆盖 run.bat / run-menu.bat / tools\ 即可；
+  下载新的 release 压缩包，解压覆盖 setup.bat / run.bat / run-menu.bat / tools\ 即可；
   C:\ilife798\ 里的账号和基线不受影响。
