@@ -749,6 +749,11 @@ def cmd_login(args):
             f.write(png)
         print("图形验证码已保存：%s（%d 字节）" % (out, len(png)))
         print("captcha-key = %s" % key)
+        try:
+            import ilife798_captcha as captcha
+            captcha.display(png, saved_path=out, label="图形验证码")
+        except Exception as exc:
+            print("（终端显示失败：%s）" % exc)
         print("看图后重新执行：")
         print("  python %s login --phone %s --captcha-key %s --graph-code <图中字符> --sms-code <短信码>"
               % (os.path.basename(sys.argv[0]), args.phone, key))

@@ -1028,11 +1028,13 @@ def login_channel(client, phone: str, is_mini: bool, label: str, target_path: st
                 handle.write(png)
             print("图形验证码：%s（%d 字节，captcha-key=%s）" % (
                 c(png_path, "36"), len(png), c(key, "33")))
-            if os.name == "nt":
-                try:
-                    os.startfile(png_path)
-                except Exception:
-                    pass
+            # 直接在终端里画出来，不弹图片查看器；
+            # ILIFE798_CAPTCHA_VIEW=file 可以退回老行为（系统查看器打开）。
+            try:
+                import ilife798_captcha as captcha
+                captcha.display(png, saved_path=png_path, label="图形验证码")
+            except Exception as exc:
+                print(c("（终端显示失败：%s）" % exc, "33"))
         except Exception as exc:
             return False, "验证码图片保存失败：%s" % exc
         if not graph:
