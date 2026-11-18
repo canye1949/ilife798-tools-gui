@@ -20,6 +20,9 @@ ILife798 App「积分任务」链路的 PC 移植版：纯 Python 标准库，�
 | `src/accounts.example.json` | 账号配置模板 |
 | `tests/` | 离线测试：单元、mock 端到端、多账号并发、配额、登录轮次、积分增量 |
 | `.github/workflows/ilife798.yml` | GitHub Actions：push/PR 跑测试，定时/手动跑任务 |
+| `.github/workflows/release.yml` | 发版：每次推 main 自动打包带启动脚本的 release |
+| `run.bat` / `run-menu.bat` | 便携启动脚本（放进 release 压缩包，双击即用） |
+| `RELEASE-NOTE.txt` | 压缩包里的使用说明，发版时改名成 `使用说明.txt` |
 
 ## 本地跑
 
@@ -69,7 +72,8 @@ python src/ilife798_pc.py login --phone 13800000000 --no-save
 
 ### 启动器（本机一键入口）
 
-`C:\ilife798\run.bat` 双击进菜单。一级菜单只留跑批和少量独立工具，
+`C:\ilife798\run.bat` 双击进菜单；也可以在 release 里下载 `ilife798-tools-*.zip`，解压后直接双击里面的 `run.bat`。
+一级菜单只留跑批和少量独立工具，
 **所有跟账号有关的操作都收进 `[3] 账号管理`**：
 
 | 一级菜单 | 说明 |
@@ -214,6 +218,31 @@ python src/ilife798_menu.py delete --phone 1380000 --dry-run   # 先预览，不
 - 基线按 uid 索引，没拿到数的账号保留旧基线；基线文件路径可用 `--balance-state` 指定；
 - 基线写入是原子替换（`.tmp` + `os.replace`），中途被杀不会留下半个 JSON。
 
+## 发版（每次更新自动 release）
+
+每次推送到 `main`，`.github/workflows/release.yml` 都会自动打一个带启动脚本的 release，
+不需要手动改版本号、也不需要手动传附件：
+
+| 步骤 | 做什么 |
+|---|---|
+| 1 | 算出 tag：`v<日期>-<构建号>`（例如 `v2026.11.18-12`）；手动触发可以填自己的版本号 |
+| 2 | 打包前先跑 `ilife798_pc.py selftest` + `ilife798_batch.py selftest`，离线自检不过就不发版 |
+| 3 | 组装 `ilife798-tools/`：`run.bat`、`run-menu.bat`、`README.md`、`使用说明.txt`、`tools/`（全部 `src/*.py` + 示例账号 + `VERSION`） |
+| 4 | 压成 `ilife798-tools-<tag>.zip`，用 `gh release create` 发布并附上自动生成的变更列表 |
+
+下载 release 压缩包解压后双击 `run.bat` 就能用（需要 Python 3.8+）：
+
+```
+ilife798-tools/
+├── run.bat            双击 → 主菜单
+├── run-menu.bat       双击 → 批量任务控制台
+├── README.md
+├── 使用说明.txt
+└── tools/             ilife798_*.py + accounts.example.json + VERSION
+```
+
+账号库和积分基线始终在 `C:/ilife798/`，升级只覆盖代码，不会动账号和基线。
+想发一个指定版本号：Actions 页面手动 Run workflow，在 `tag` 里填 `v1.0.0` 即可。
 ## 部署到 GitHub Actions
 
 ### 1. 建一个私有仓库并推送

@@ -20,6 +20,8 @@ captcha*.jpg
 *.log
 STOP
 state/
+build/
+*.zip
 
 # 编辑器 / 系统
 .vscode/

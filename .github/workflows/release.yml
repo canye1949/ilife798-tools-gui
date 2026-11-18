@@ -1,0 +1,73 @@
+name: Release
+
+# 每次推送到 main 就发一个 release，压缩包里带启动脚本。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 手动指定版本号（留空 = v日期-构建号）
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 计算版本号
+        id: ver
+        shell: pwsh
+        run: |
+          $manual = '${{ github.event.inputs.tag }}'
+          if ([string]::IsNullOrWhiteSpace($manual)) {
+            $tag = 'v' + (Get-Date).ToString('yyyy.MM.dd') + '-' + '${{ github.run_number }}'
+          } else {
+            $tag = $manual.Trim()
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          Write-Host "release tag = $tag"
+
+      - name: 打包前离线自检
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "${{ github.workspace }}/src"
+          $env:PYTHONUTF8 = '1'
+          python src/ilife798_pc.py selftest
+          python src/ilife798_batch.py selftest
+
+      - name: 组装启动器目录并压缩
+        shell: pwsh
+        run: |
+          $tag = '${{ steps.ver.outputs.tag }}'
+          $stage = 'build/ilife798-tools'
+          New-Item -ItemType Directory -Force -Path "$stage/tools" | Out-Null
+          Copy-Item 'run.bat','run-menu.bat' -Destination $stage
+          Copy-Item 'README.md' -Destination $stage
+          Copy-Item 'RELEASE-NOTE.txt' -Destination "$stage/使用说明.txt"
+          if (-not (Test-Path "$stage/使用说明.txt")) { Copy-Item 'RELEASE-NOTE.txt' -Destination "$stage/USAGE.txt" }
+          Copy-Item 'src/*.py' -Destination "$stage/tools"
+          Copy-Item 'src/*.example.json' -Destination "$stage/tools"
+          Set-Content -Path "$stage/tools/VERSION" -Value $tag -Encoding utf8
+          Get-ChildItem -Recurse $stage | Select-Object -ExpandProperty FullName
+          Compress-Archive -Path $stage -DestinationPath "ilife798-tools-$tag.zip" -Force
+
+      - name: 发布 Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = '${{ steps.ver.outputs.tag }}'
+          $zip = "ilife798-tools-$tag.zip"
+          $body = "启动器版工具包，解压即用。`n`n- run.bat 双击进主菜单（跑批 / 账号管理 / 自检）`n- run-menu.bat 直接进批量任务控制台`n- tools\ 程序本体，纯标准库，Python 3.8+`n`n需要 Python 3.8+，账号与积分基线落在 C:/ilife798/。`n本次构建：${{ github.sha }}"
+          gh release create $tag $zip --title $tag --notes $body --generate-notes
+          gh release view $tag --json tagName,assets --jq '.tagName, (.assets[].name)'
