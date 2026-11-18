@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 import json, os, sys
 
+# 测试里不弹验证码小窗：走终端/关闭模式，避免等用户输入
+os.environ["ILIFE798_CAPTCHA_VIEW"] = "off"
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 import ilife798_menu as menu

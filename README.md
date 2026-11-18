@@ -36,7 +36,8 @@ ILife798 App「积分任务」链路的 PC 移植版：纯 Python 标准库，�
 | `src/ilife798_launch.py` | 统一启动器（本机用，Windows 友好） |
 | `src/accounts.example.json` | 账号配置模板 |
 | `tests/` | 离线测试：单元、mock 端到端、多账号并发、配额、登录轮次、积分增量 |
-| `src/ilife798_captcha.py` | 验证码终端渲染：纯标准库解 PNG + Otsu 二值化，不弹图片查看器 |
+| `src/ilife798_captcha_gui.py` | 验证码小窗（tkinter）：放大显示 + 输入框 + 换一张，默认方式 |
+| `src/ilife798_captcha.py` | 验证码终端渲染：纯标准库解 PNG + Otsu 二值化，无窗口时兜底 |
 | `src/ilife798_env.py` | 运行环境自检 + 自动补全（Python 版本 / 编码 / 标准库 / 目录 / 账号文件 / 网关） |
 | `setup.bat` | 双击做环境自检，能补的自动补 |
 | `.github/workflows/ilife798.yml` | GitHub Actions：push/PR 跑测试，定时/手动跑任务 |
@@ -44,7 +45,51 @@ ILife798 App「积分任务」链路的 PC 移植版：纯 Python 标准库，�
 | `run.bat` / `run-menu.bat` | 便携启动脚本（放进 release 压缩包，双击即用） |
 | `RELEASE-NOTE.txt` | 压缩包里的使用说明，发版时改名成 `使用说明.txt` |
 
-## 验证码直接显示在终端
+## 验证码显示（默认弹小窗，终端可兜底）
+
+登录要输图形验证码，以前是把 PNG 甩给系统图片查看器（大窗口、抢焦点、看完还得手动关）；
+现在分三层，按可用性自动降级：
+
+| 层级 | 长什么样 | 触发条件 |
+|---|---|---|
+| **1. 小窗（默认）** | 深色小窗口，验证码放大 3 倍居中，下面一个输入框 + `换一张` / `取消` / `确定`，回车提交、Esc 取消、输完自己关 | 有 tkinter 且有桌面显示 |
+| 2. 终端字符画 | 3×3 模糊 + Otsu 二值化的 `#` 字符画，直接画在控制台里 | 没 tkinter / 纯 SSH / 设了 `file` 以外但窗开不出来 |
+| 3. 系统查看器 | 老行为：PNG 交给图片查看器 | 显式 `set ILIFE798_CAPTCHA_VIEW=file` |
+
+小窗长这样（真实截图）：验证码放 3 倍，窗口标题写着通道名，`captcha-key` 以小字显示，
+输入框居中加粗等宽字体，下面一行提示「看图输入验证码，回车提交（Esc 取消）」。
+
+```
+┌─ App 1,1 图形验证码 — ILife798 ──────────┐
+│          App 1,1 图形验证码               │
+│   [ 6 8 8 9 ]  ← 放大 3 倍的验证码        │
+│        captcha-key=F4yCYNKARV8            │
+│        ┌──────────────┐                   │
+│        │  ▊           │                   │
+│        └──────────────┘                   │
+│   看图输入验证码，回车提交（Esc 取消）    │
+│          [换一张]        [取消] [确定]    │
+└───────────────────────────────────────────┘
+```
+
+短信验证码用的是同一个风格的小窗（`ask_text`），输完回车就走。
+
+实现：`src/ilife798_captcha_gui.py`（tkinter，标准库自带），图片用 `tk.PhotoImage(data=b64)` 直接从内存加载，
+不落临时文件；窗口 `-topmost` 但只有 400×450 左右，开关都在你自己手里。
+
+切换方式（命令行 > 环境变量 > 默认 `gui`）：
+
+```bat
+set ILIFE798_CAPTCHA_VIEW=gui      :: 默认：小窗
+set ILIFE798_CAPTCHA_VIEW=sharp    :: 终端 # 字符画
+set ILIFE798_CAPTCHA_VIEW=color    :: 终端 ANSI 彩色块
+set ILIFE798_CAPTCHA_VIEW=file     :: 系统图片查看器
+set ILIFE798_CAPTCHA_VIEW=off      :: 只提示图片路径
+```
+
+单独试一下小窗：`python src/ilife798_captcha_gui.py captcha-app.png`。
+窗口关掉 / 按 Esc / 超时 5 分钟没输入，都会**自动退回终端输入**，不会卡住登录流程。
+## 验证码终端字符画（无窗口时的兜底）
 
 登录要输图形验证码，以前是把 PNG 甩给系统图片查看器（还弹个窗口、抢焦点）；现在默认直接画在控制台里：
 

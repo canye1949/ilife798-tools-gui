@@ -1003,6 +1003,22 @@ def mask_token(token: str) -> str:
 
 
 
+
+
+def _renew_captcha(client) -> Optional[dict]:
+    """给 GUI 的「换一张」用：重新拉一次图形码，失败返回 None。"""
+    try:
+        key = client.new_captcha_key()
+        png = client.fetch_captcha(key)
+        return {"png": png, "key": key}
+    except Exception:
+        return None
+
+
+def _captcha_view_mode() -> str:
+    """验证码显示方式：环境变量优先，默认 gui（开不了窗会自动退回终端）。"""
+    return (os.environ.get("ILIFE798_CAPTCHA_VIEW") or "").strip().lower()
+
 def login_channel(client, phone: str, is_mini: bool, label: str, target_path: str,
                   name: str = "", key: str = "", graph: str = "", sms: str = "",
                   png_path: str = "", interactive: bool = True, expires: str = "",
@@ -1012,6 +1028,8 @@ def login_channel(client, phone: str, is_mini: bool, label: str, target_path: st
     两个通道各要一条独立短信（图形码也是各用各的），所以「两个都要」= 本函数跑两次，
     不是拿一个码去换两个 token。任一通道失败只返回 (False, 原因)，不影响另一个继续。
     """
+    view_mode = _captcha_view_mode()
+    answered = None
     png_path = png_path or os.path.join(
         os.path.dirname(os.path.abspath(target_path)) or ".",
         "captcha-%s.png" % ("mini" if is_mini else "app"),
@@ -1030,17 +1048,33 @@ def login_channel(client, phone: str, is_mini: bool, label: str, target_path: st
                 c(png_path, "36"), len(png), c(key, "33")))
             # 直接在终端里画出来，不弹图片查看器；
             # ILIFE798_CAPTCHA_VIEW=file 可以退回老行为（系统查看器打开）。
+            # 优先弹小窗（lo-fi GUI 壳子），开不了窗就退回终端字符画。
+            answered = None
             try:
-                import ilife798_captcha as captcha
-                captcha.display(png, saved_path=png_path, label="图形验证码")
+                import ilife798_captcha_gui as gui
+                if interactive and view_mode in ("", "gui", "window", "auto") and gui.available():
+                    answered = gui.ask_captcha(png, key=key, label="%s 图形验证码" % label,
+                                               refresh=lambda: _renew_captcha(client))
+                    if not answered:
+                        print(c("（窗口关掉了，改用终端输入）", "90"))
             except Exception as exc:
-                print(c("（终端显示失败：%s）" % exc, "33"))
+                print(c("（窗口不可用：%s，改用终端）" % exc, "90"))
+            if not answered:
+                try:
+                    import ilife798_captcha as captcha
+                    captcha.display(png, saved_path=png_path, label="图形验证码")
+                except Exception as exc:
+                    print(c("（终端显示失败：%s）" % exc, "33"))
         except Exception as exc:
             return False, "验证码图片保存失败：%s" % exc
         if not graph:
             if not interactive:
                 return False, "需要 --graph-code（图形码）"
-            graph = ask("%s 看图输入图形码" % label, "")
+            if answered:
+                graph = answered["code"]
+                key = str(answered.get("key") or key)
+            else:
+                graph = ask("%s 看图输入图形码" % label, "")
             if not graph:
                 return False, "没有输入图形码"
 
@@ -1055,7 +1089,16 @@ def login_channel(client, phone: str, is_mini: bool, label: str, target_path: st
     if not sms:
         if not interactive:
             return False, "需要 --sms-code（短信码）"
-        sms = ask("%s 输入收到的短信码" % label, "")
+        sms = ""
+        if view_mode in ("", "gui", "window", "auto"):
+            try:
+                import ilife798_captcha_gui as gui
+                if gui.available():
+                    sms = gui.ask_text(label="%s 短信验证码" % label) or ""
+            except Exception:
+                sms = ""
+        if not sms:
+            sms = ask("%s 输入收到的短信码" % label, "")
         if not sms:
             return False, "没有输入短信码"
 
