@@ -44,7 +44,12 @@ jobs:
           $env:PYTHONUTF8 = '1'
           python src/ilife798_pc.py selftest
           python src/ilife798_batch.py selftest
+          # 环境自检：首次会补目录/空账号模板，退出码 1 属正常；第二次必须全绿（0）
+          $env:ILIFE798_DATA_DIR = "${{ github.workspace }}/build/envcheck"
           python src/ilife798_env.py --offline --quiet
+          if ($LASTEXITCODE -eq 2) { Write-Error '环境自检有阻塞项'; exit 1 }
+          python src/ilife798_env.py --offline --quiet
+          if ($LASTEXITCODE -ne 0) { Write-Error '环境自检第二次仍不通过'; exit 1 }
 
       - name: 组装启动器目录并压缩
         shell: pwsh
