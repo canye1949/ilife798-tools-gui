@@ -49,6 +49,29 @@ python src/ilife798_gui.py --source C:/ilife798/accounts.json
 
 ![设置页](samples/shots/live-settings.png)
 
+### 打包成 exe（目标机器不需要装 Python）
+
+release 里除源码包外还有一个 `ilife798-exe-<tag>-win64.zip`：解压双击 `ILife798.exe` 就能用。
+
+```bash
+pip install -r requirements-dev.txt
+python -m PyInstaller --clean --noconfirm ilife798_gui.spec
+# 产物：dist/ILife798/ILife798.exe（one-folder，约 92 MB）
+
+# 打包后自证能跑：离屏建窗 + 三页截图 + 账号行数，写 <目标>.txt 与三张 png
+.\dist\ILife798\ILife798.exe --smoke build/exe-smoke.png --source samples/demo-accounts.json
+```
+
+| 项 | 值 |
+|---|---|
+| 形态 | PyInstaller one-folder（比 one-file 少被杀软误报，启动也快） |
+| 体积 | 约 92 MB（已排除 QtWebEngine / QtQuick / QtQml / QtCharts / QtMultimedia / tkinter） |
+| 隔离 | `console=False` 不弹黑框；启动失败写 `C:/ilife798/gui-error.log` 并弹提示框，不会闪一下就没 |
+| 字体 | 冻结后 `PySide6/lib/fonts` 为空会画成豆腐块，入口把 `QT_QPA_FONTDIR` 指回 `C:/Windows/Fonts` |
+| 数据 | 账号与基线仍在 `C:/ilife798/`，exe 目录只放程序，升级替换整个文件夹即可 |
+
+CI 同一条流程：推 main → 装依赖 → PyInstaller 打包 → 跑 `--smoke` 自检（非 OK 就中止发版）→ 两个 zip 一起传 release。
+
 ### 设计要点（想改皮肤看这里）
 
 | 文件 | 职责 |
@@ -69,7 +92,6 @@ python src/ilife798_gui.py --source C:/ilife798/accounts.json
 
 ### 已知取舍
 
-- 打包成 exe（PyInstaller one-folder ≈ 80 MB）还没接进 release；现在 release 里是源码 + `gui.bat`，需要本机 `pip install`。
 - 登录窗一次处理一个通道；「两个都要」就登录两次（App 1,1 与 小程序 1,5 各一条短信）。
 - 主题只有深色一套：亮色要另配一套 `PALETTE` 并给 `apply_theme` 加参数。
 ## 目录

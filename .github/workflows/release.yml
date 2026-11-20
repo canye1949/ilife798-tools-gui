@@ -69,6 +69,22 @@ jobs:
           Get-ChildItem -Recurse $stage | Select-Object -ExpandProperty FullName
           Compress-Archive -Path $stage -DestinationPath "ilife798-tools-$tag.zip" -Force
 
+      - name: 装 GUI 打包依赖
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check --no-input -r requirements-dev.txt
+
+      - name: 打包 Windows exe
+        shell: pwsh
+        run: |
+          python -m PyInstaller --clean --noconfirm ilife798_gui.spec
+          $smoke = "${{ github.workspace }}/build/exe-smoke.png"
+          $env:QT_QPA_PLATFORM = "offscreen"
+          .\dist\ILife798\ILife798.exe --smoke $smoke --source samples/demo-accounts.json
+          Get-Content "$smoke.txt"
+          if (-not (Select-String -Path "$smoke.txt" -Pattern "status=OK" -Quiet)) { Write-Error "exe 自检失败"; exit 1 }
+          Compress-Archive -Path "dist/ILife798" -DestinationPath "ilife798-exe-${{ steps.ver.outputs.tag }}-win64.zip" -Force
+
       - name: 发布 Release
         shell: pwsh
         env:
@@ -77,5 +93,6 @@ jobs:
           $tag = '${{ steps.ver.outputs.tag }}'
           $zip = "ilife798-tools-$tag.zip"
           $body = "启动器版工具包，解压即用。`n`n- run.bat 双击进主菜单（跑批 / 账号管理 / 自检）`n- run-menu.bat 直接进批量任务控制台`n- tools\ 程序本体，纯标准库，Python 3.8+`n`n需要 Python 3.8+，账号与积分基线落在 C:/ilife798/。`n本次构建：${{ github.sha }}"
-          gh release create $tag $zip --title $tag --notes $body --generate-notes
+          $exe = "ilife798-exe-$tag-win64.zip"
+          gh release create $tag $zip $exe --title $tag --notes $body --generate-notes
           gh release view $tag --json tagName,assets --jq '.tagName, (.assets[].name)'

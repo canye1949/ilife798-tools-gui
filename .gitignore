@@ -29,6 +29,7 @@ tmp/pyside6-venv/
 build-gui/
 dist/
 *.spec
+!ilife798_gui.spec
 
 # 编辑器 / 系统
 .vscode/
