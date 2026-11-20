@@ -80,7 +80,11 @@ jobs:
           python -m PyInstaller --clean --noconfirm ilife798_gui.spec
           $smoke = "${{ github.workspace }}/build/exe-smoke.png"
           $env:QT_QPA_PLATFORM = "offscreen"
-          .\dist\ILife798\ILife798.exe --smoke $smoke --source samples/demo-accounts.json
+          # 窗口程序（GUI 子系统）PowerShell 不会等，必须 Start-Process -Wait
+          $proc = Start-Process -FilePath ".\dist\ILife798\ILife798.exe" `
+            -ArgumentList "--smoke","$smoke","--source","samples/demo-accounts.json" `
+            -PassThru -Wait
+          Write-Host "smoke exit=\$($proc.ExitCode)"
           Get-Content "$smoke.txt"
           if (-not (Select-String -Path "$smoke.txt" -Pattern "status=OK" -Quiet)) { Write-Error "exe 自检失败"; exit 1 }
           Compress-Archive -Path "dist/ILife798" -DestinationPath "ilife798-exe-${{ steps.ver.outputs.tag }}-win64.zip" -Force
