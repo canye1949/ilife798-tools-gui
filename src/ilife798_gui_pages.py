@@ -393,6 +393,9 @@ class AccountsPage(QWidget):
         self.login_button = primary_button("登录选中账号")
         self.login_button.clicked.connect(self.login_selected)
         actions.addWidget(self.login_button)
+        self.login_new_button = ghost_button("登录新账号")
+        self.login_new_button.clicked.connect(self.login_new)
+        actions.addWidget(self.login_new_button)
         self.quota_button = ghost_button("改配额")
         self.quota_button.clicked.connect(self.edit_quota)
         actions.addWidget(self.quota_button)
@@ -557,11 +560,24 @@ class AccountsPage(QWidget):
         return store.DEFAULT_ACCOUNT_FILE
 
     def login_selected(self) -> None:
+        """登录账号：通道由对话框里的下拉决定（App / 小程序 / 两个都要）。"""
         from ilife798_gui_dialogs import LoginDialog
         account = self.current_account()
         phone = str((account or {}).get("phone") or "")
+        # 默认选中该号已有 token 的通道；两个通道都有就默认「两个都要」的前半段
         is_mini = bool((account or {}).get("mini_token")) and not bool((account or {}).get("app_token"))
-        dialog = LoginDialog(self.target_path(), is_mini=is_mini, phone=phone, parent=self)
+        dialog = LoginDialog(self.target_path(), is_mini=is_mini, phone=phone,
+                             allow_channel=True, parent=self)
+        if dialog.exec():
+            payload = dialog.payload
+            self.sig_log.emit("登录成功：uid=%s，已写入账号库" % payload.get("uid"), "ok")
+            self.reload()
+
+    def login_new(self) -> None:
+        """不选账号，直接开登录窗（通道同样可选，含「两个都要」）。"""
+        from ilife798_gui_dialogs import LoginDialog
+        dialog = LoginDialog(self.target_path(), is_mini=False, phone="",
+                             allow_channel=True, parent=self)
         if dialog.exec():
             payload = dialog.payload
             self.sig_log.emit("登录成功：uid=%s，已写入账号库" % payload.get("uid"), "ok")

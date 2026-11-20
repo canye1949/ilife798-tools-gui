@@ -21,7 +21,7 @@ import os
 import shutil
 from typing import Dict, List, Optional
 
-from ilife798_quota import EXPIRY_FIELD, RUNS_FIELD
+from ilife798_quota import EXPIRY_FIELD, RUNS_FIELD, quota_text
 
 # 登录/录入默认写这里：和账号库是同一个文件，跑批不用再拼第二个来源。
 # 老的 C:/ilife798/extra.json 仍然被启动器认（没有 accounts.json 时它顶上来），
@@ -40,6 +40,30 @@ def read_entries(path: str) -> List[Dict[str, object]]:
     if not isinstance(data, list):
         raise ValueError("不是账号数组：%s" % path)
     return [dict(item) for item in data if isinstance(item, dict)]
+
+
+def phone_display_value(phone: str, uid: str = "", mask: bool = True) -> str:
+    """配额/删除这类界面上的「手机号」列：有手机号就打码显示，没有退回 uid 短串。
+
+    mask=True（默认）打码成 138****0001，和账号总览 [2] 的「手机」列同一规则：
+    列表只要认得出是哪个号就够，不必把整串手机号印在屏幕上。
+    没有手机号的账号（老备份里常见）显示 uid 前 10 位 —— uid 是 16 位 hex，
+    全串印出来比手机号还长，缩写反而好认。
+    """
+    phone = str(phone or "").strip()
+    if phone:
+        if mask and len(phone) > 7:
+            return phone[:3] + "****" + phone[-4:]
+        return phone
+    uid = str(uid or "").strip()
+    if not uid:
+        return "-"
+    return (uid[:10] + "…") if len(uid) > 10 else uid
+
+
+def phone_display(entry: Dict[str, object], mask: bool = True) -> str:
+    """按账号条目取「手机号」显示值（没有手机号就退回 uid 短串）。"""
+    return phone_display_value(str(entry.get("phone") or ""), str(entry.get("uid") or ""), mask)
 
 
 def find_entry(entries: List[Dict[str, object]], uid: str) -> Optional[Dict[str, object]]:
@@ -180,6 +204,59 @@ def delete_entries(path: str, key: str, dry_run: bool = False) -> Dict[str, obje
     result["kept"] = len(kept)
     if not dry_run:
         save_entries(path, kept)
+    return result
+
+
+def set_quota(
+    path: str,
+    key: str,
+    runs: Optional[int] = None,
+    expires: Optional[str] = None,
+    clear: bool = False,
+    dry_run: bool = False,
+) -> Dict[str, object]:
+    """改某个账号的配额：runs_left / expires_at。匹配顺序同 delete_entries。
+
+    clear=True    把两个字段都删掉 = 次数不限、不过期（此时忽略 runs / expires）
+    runs 非 None  写可运行次数；<= 0 表示已用完，下次启动或跑批清理时会删掉该账号
+    expires 非空  写到期日（YYYY-MM-DD；写法解析交给 ilife798_quota.parse_* 做）
+    三个都不给    不改任何东西（changed=False）—— 别让「确认框里直接回车」把配额清空
+
+    只改填了的那一项：给了次数就保留到期日，给了日期就保留次数。
+    写前留 .bak。返回 {"path","matched":[名字],"uids":[...],"phones":[...],"changed",
+    "before":[...],"after":[...],"dry_run"}。
+    phones 是原始手机号（可能为空串），调用方用 phone_display_value 打成「手机号优先、
+    没手机号退回 uid 短串」的显示值 —— 界面上不再直接印 uid/token 那种 hex 串。
+    """
+    result: Dict[str, object] = {
+        "path": path, "matched": [], "uids": [], "phones": [], "changed": False,
+        "before": [], "after": [], "dry_run": bool(dry_run),
+    }
+    if not clear and runs is None and not str(expires or "").strip():
+        return result
+    path = os.path.normpath(path)
+    entries = read_entries(path)
+    indexes = sorted(set(match_entries(entries, str(key or ""))))
+    if not indexes:
+        return result
+    for index in indexes:
+        entry = entries[index]
+        result["matched"].append(label_of(entry))
+        result["uids"].append(str(entry.get("uid") or ""))
+        result["phones"].append(str(entry.get("phone") or ""))
+        result["before"].append(quota_text(entry))
+        if clear:
+            entry.pop(RUNS_FIELD, None)
+            entry.pop(EXPIRY_FIELD, None)
+        else:
+            if runs is not None:
+                entry[RUNS_FIELD] = int(runs)
+            if str(expires or "").strip():
+                entry[EXPIRY_FIELD] = str(expires).strip()
+        result["after"].append(quota_text(entry))
+        result["changed"] = True
+    if result["changed"] and not dry_run:
+        save_entries(path, entries)
     return result
 
 

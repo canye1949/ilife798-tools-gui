@@ -108,7 +108,10 @@ check("sharp 裁掉空白行", sharp[0].strip() != "", True)
 check("sharp 画出竖条", any(line.strip().startswith("#") for line in sharp), True)
 flat_rows = [bytes([200, 200, 200] * 4) for _ in range(4)]
 check("纯色图 sharp 不硬画", cap.render(png(4, 4, flat_rows, color_type=2), mode=cap.MODE_SHARP, columns=4), [])
+_saved_view = os.environ.pop(cap.ENV_MODE, None)
 check("auto 默认走 sharp", cap.choose_mode(None), cap.MODE_SHARP)
+if _saved_view is not None:
+    os.environ[cap.ENV_MODE] = _saved_view
 check("Otsu 能把亮暗分开", cap.otsu_threshold([[0, 0, 255, 255]]), 0)
 check("Otsu 阈值合法范围", 0 <= cap.otsu_threshold([[10, 40, 200, 230]]) < 255, True)
 # ---------------------------------------------------------------- 8. ascii 渲染

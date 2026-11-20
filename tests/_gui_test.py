@@ -107,6 +107,10 @@ check("基线已写回 1030", balance.load_state(state_path)["accounts"]["100000
 
 # ---------------------------------------------------------------- 5. 对话框能构建（不发网络）
 from ilife798_gui_dialogs import LoginDialog, QuotaDialog
+import ilife798_store as _store
+
+# store 必须真的有 set_quota（GUI 的改配额依赖它，缺了就是「module has no attribute」）
+check("store 提供 set_quota", callable(getattr(_store, "set_quota", None)), True)
 import ilife798_gui_dialogs as dialogs
 
 real_fetch = dialogs.CaptchaWorker
@@ -139,6 +143,63 @@ check("登录窗有图形码按钮", dialog.refresh_button.text(), "换一张")
 check("登录窗有手机号框", dialog.phone_edit.text(), "13800000009")
 dialog.close()
 dialogs.CaptchaWorker = real_fetch
+
+# ---------------------------------------------------------------- 5b. 改配额真的落盘
+_quota_dir = tempfile.mkdtemp()
+_quota_path = os.path.join(_quota_dir, "accounts.json")
+import json as _json
+with open(_quota_path, "w", encoding="utf-8") as _f:
+    _json.dump([{"name": "配额号", "uid": "q1", "app_token": "t"}], _f, ensure_ascii=False)
+
+_q = QuotaDialog(_quota_path, {"name": "配额号", "uid": "q1"})
+_q.edit.setText("21")
+_q.submit()
+_saved = _json.load(open(_quota_path, encoding="utf-8"))[0]
+check("改配额写入 runs_left", _saved.get("runs_left"), 21)
+check("改配额后对话框 accepted", int(_q.result()), 1)
+
+_q2 = QuotaDialog(_quota_path, _saved)
+_q2.edit.setText("")
+_q2.submit()
+check("清空配额移除 runs_left", "runs_left" in _json.load(open(_quota_path, encoding="utf-8"))[0], False)
+
+_q3 = QuotaDialog(_quota_path, _saved)
+_q3.edit.setText("abc")
+_q3.submit()
+check("非法输入不关闭对话框", int(_q3.result()), 0)
+
+# ---------------------------------------------------------------- 5c. 登录通道可选
+class _IdleWorker:
+    """替掉真的 CaptchaWorker：开窗时不发网络请求，也不留线程。"""
+
+    def __init__(self, *a, **kw):
+        self.sig_done = self
+        self.finished = self
+
+    def connect(self, *_a, **_kw):
+        return None
+
+    def start(self):
+        return None
+
+    def deleteLater(self):
+        return None
+
+    def isRunning(self):
+        return False
+
+
+_real_captcha_worker = dialogs.CaptchaWorker
+dialogs.CaptchaWorker = _IdleWorker
+_w = LoginDialog(demo, is_mini=False, phone="13800000001", allow_channel=True)
+check("登录窗三个通道选项", _w.channel_combo.count(), 3)
+check("默认 App 通道", _w._selected_plan(), [False])
+_w.channel_combo.setCurrentIndex(1)
+check("选中小程序", _w._selected_plan(), [True])
+_w.channel_combo.setCurrentIndex(2)
+check("两个都要 = 先 App 再小程序", _w._selected_plan(), [False, True])
+_w.close()
+dialogs.CaptchaWorker = _real_captcha_worker
 
 entry = {"name": "演示号A", "uid": "1000000000000001", "runs_left": 5}
 quota_dialog = QuotaDialog(demo, entry)

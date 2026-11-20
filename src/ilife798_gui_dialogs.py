@@ -33,8 +33,15 @@ from ilife798_gui_workers import CaptchaWorker, LoginWorker, SmsWorker, save_log
 class LoginDialog(QDialog):
     """一个通道的一次完整登录。成功时 self.payload 里带 uid/token/is_mini/phone。"""
 
+    # 通道选项：(下拉显示文案, 计划里的通道值)；"both" 表示先 App 再小程序各登一次
+    CHANNELS = (
+        ("App 1,1（安卓端）", False),
+        ("小程序 1,5", True),
+        ("两个都要（先 App 再小程序）", "both"),
+    )
+
     def __init__(self, target_path: str, is_mini: bool = False, phone: str = "",
-                 parent: Optional[QWidget] = None) -> None:
+                 allow_channel: bool = True, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.target_path = target_path
         self.is_mini = is_mini
@@ -42,6 +49,10 @@ class LoginDialog(QDialog):
         self._captcha_key = ""
         self._png = b""
         self._worker = None
+        self._allow_channel = allow_channel
+        self._plan: list = [is_mini]
+        self._round = 0
+        self._results: list = []
 
         channel = "小程序 1,5" if is_mini else "App 1,1"
         self.setWindowTitle("登录 · %s" % channel)
@@ -61,6 +72,18 @@ class LoginDialog(QDialog):
 
         card = Card()
         root.addWidget(card, 1)
+
+        self.channel_row = QHBoxLayout()
+        self.channel_row.setSpacing(8)
+        self.channel_row.addWidget(QLabel("登录通道"))
+        self.channel_combo = QComboBox()
+        for text, _value in self.CHANNELS:
+            self.channel_combo.addItem(text)
+        self.channel_combo.setCurrentIndex(1 if is_mini else 0)
+        self.channel_combo.setEnabled(allow_channel)
+        self.channel_combo.currentIndexChanged.connect(self._on_channel_changed)
+        self.channel_row.addWidget(self.channel_combo, 1)
+        card.add_layout(self.channel_row)
 
         phone_row = QHBoxLayout()
         phone_row.setSpacing(8)
@@ -132,8 +155,37 @@ class LoginDialog(QDialog):
         self.ok_button.setEnabled(not busy)
         self.send_button.setEnabled(not busy)
         self.refresh_button.setEnabled(not busy)
+        self.channel_combo.setEnabled(self._allow_channel and not busy)
         if busy:
             self.set_status(text or "处理中…", "warn")
+
+    # ------------------------------------------------------------ 通道选择
+
+    def _selected_plan(self) -> list:
+        """把下拉选项翻译成要跑的通道序列。"""
+        value = self.CHANNELS[max(0, self.channel_combo.currentIndex())][1]
+        if value == "both":
+            return [False, True]
+        return [bool(value)]
+
+    def _on_channel_changed(self, _index: int) -> None:
+        """换通道：重排计划、清掉上一轮的码，重新拉图形码。"""
+        self._plan = self._selected_plan()
+        self._round = 0
+        self._results = []
+        self.is_mini = self._plan[0]
+        self._update_title()
+        self.sms_edit.clear()
+        self.fetch_captcha()
+
+    def _update_title(self) -> None:
+        total = len(self._plan)
+        if total <= 1:
+            tail = "小程序 1,5" if self._plan[0] else "App 1,1"
+        else:
+            tail = "第 %d/%d 轮 · %s" % (self._round + 1, total,
+                                         "小程序 1,5" if self.is_mini else "App 1,1")
+        self.setWindowTitle("登录 · %s" % tail)
 
     # ------------------------------------------------------------ 步骤 1：图形码
 
@@ -223,7 +275,7 @@ class LoginDialog(QDialog):
             self._busy(False)
             self.set_status("登录成功但写盘失败：%s" % exc, "err")
             return
-        self.payload = {
+        result = {
             "uid": uid,
             "token": token,
             "phone": phone,
@@ -231,8 +283,36 @@ class LoginDialog(QDialog):
             "action": info.get("action"),
             "count": info.get("count"),
         }
+        self._results.append(result)
+        self.payload = result
         label = {"added": "新增", "merged": "合并", "updated": "覆盖旧 token"}.get(str(info.get("action")), "写入")
-        self.set_status("登录成功：uid=%s · %s · 账号库共 %s 条" % (uid, label, info.get("count")), "ok")
+        channel_text = "小程序 1,5" if self.is_mini else "App 1,1"
+
+        self._round += 1
+        if self._round < len(self._plan):
+            # 双端模式：这一轮成功了，接着跑下一个通道（要重新拉码、再发一条短信）
+            self.is_mini = self._plan[self._round]
+            self._captcha_key = ""
+            self._png = b""
+            self.graph_edit.clear()
+            self.sms_edit.clear()
+            self._update_title()
+            self.set_status(
+                "%s 登录成功（%s，%s）· 接着跑第 %d/%d 轮：%s，请重新看图形码"
+                % (uid, channel_text, label, self._round + 1, len(self._plan),
+                   "小程序 1,5" if self.is_mini else "App 1,1"),
+                "ok",
+            )
+            self.fetch_captcha()
+            return
+
+        self._update_title()
+        done = "、".join("小程序" if item["is_mini"] else "App" for item in self._results)
+        self.set_status(
+            "登录成功：uid=%s · %s · 完成通道：%s · 账号库共 %s 条"
+            % (uid, label, done or channel_text, info.get("count")),
+            "ok",
+        )
         self.accept()
 
 
