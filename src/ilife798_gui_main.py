@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from typing import List, Optional
 
 from PySide6.QtCore import QSettings, Qt, QTimer
@@ -27,24 +28,72 @@ from ilife798_gui_theme import PALETTE, mono_font
 from ilife798_gui_widgets import LogView, ghost_button, nav_button
 
 
-def guess_source() -> str:
-    """默认账号源：账号库 → 老 extra.json → App 备份。"""
-    candidates = [
-        store.DEFAULT_ACCOUNT_FILE,
-        os.path.join(os.path.dirname(store.DEFAULT_ACCOUNT_FILE) or "C:/ilife798", "extra.json"),
-        os.path.join(os.path.dirname(store.DEFAULT_ACCOUNT_FILE) or "C:/ilife798", "backup.json"),
-    ]
-    for path in candidates:
+def program_dir() -> str:
+    """程序自己所在的目录：打包后是 exe 所在目录，源码运行是 src 目录。"""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    here = os.path.dirname(os.path.abspath(__file__))
+    # 源码放在 app/ 下时，账号文件通常在 app 的上一级（安装目录根）
+    return here
+
+
+def sibling_source() -> str:
+    """只在「程序同目录」找账号文件——exe 旁边放 accounts.json 就优先用它。"""
+    base = program_dir()
+    for name in ("accounts.json", "account.json"):
+        path = os.path.join(base, name)
         if os.path.isfile(path):
             return path.replace("\\", "/")
-    return candidates[0].replace("\\", "/")
+    return ""
+
+
+def guess_source() -> str:
+    """默认账号源，按「离程序最近的优先」找。
+
+    1. 程序同目录的 accounts.json / account.json（放进 exe 旁边就会被读到）
+    2. 程序的上一级、上两级目录（安装布局：根/exe/ILife798/ILife798.exe → 根/accounts.json）
+    3. 当前工作目录
+    4. C:/ilife798/accounts.json（老默认）
+    5. 老 extra.json、App 备份 backup.json
+    """
+    names = ("accounts.json", "account.json")
+    dirs: list = []
+    base = program_dir()
+    for _ in range(3):                      # 自己 → 上一级 → 上两级
+        if base and base not in dirs:
+            dirs.append(base)
+        parent = os.path.dirname(base)
+        if parent == base:
+            break
+        base = parent
+    dirs.append(os.getcwd())
+
+    for folder in dirs:
+        if not folder:
+            continue
+        for name in names:
+            path = os.path.join(folder, name)
+            if os.path.isfile(path):
+                return path.replace("\\", "/")
+
+    default_dir = os.path.dirname(store.DEFAULT_ACCOUNT_FILE) or "C:/ilife798"
+    for path in (store.DEFAULT_ACCOUNT_FILE,
+                 os.path.join(default_dir, "extra.json"),
+                 os.path.join(default_dir, "backup.json")):
+        if os.path.isfile(path):
+            return path.replace("\\", "/")
+    return store.DEFAULT_ACCOUNT_FILE.replace("\\", "/")
 
 
 class MainWindow(QMainWindow):
     def __init__(self, source: str = "", parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.settings = QSettings("ilife798", "gui")
-        self.source = source or str(self.settings.value("source", "", str)) or guess_source()
+        # 优先级：命令行 --source > 程序同目录的 accounts.json > 上次记住的源（文件还在才用）> 自动探测
+        saved = str(self.settings.value("source", "", str) or "").strip()
+        if saved and not os.path.isfile(saved):
+            saved = ""          # 记住的源已经没了（删了/挪了），别拿它当默认
+        self.source = source or sibling_source() or saved or guess_source()
 
         self.setWindowTitle("ILife798 · 积分任务控制台")
         self.resize(1240, 820)

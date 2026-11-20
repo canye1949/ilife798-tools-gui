@@ -47,6 +47,32 @@ check("QSS 灌入了强调色", PALETTE["accent"] in qss, True)
 check("QSS 没有残留占位符", "$" in qss, False)
 check("QSS 含导航样式", "NavButton" in qss, True)
 
+# ---------------------------------------------------------------- 1b. 账号源探测顺序
+import ilife798_gui_main as _gm
+
+_probe_root = tempfile.mkdtemp()
+_probe_deep = os.path.join(_probe_root, "exe", "ILife798")
+os.makedirs(_probe_deep, exist_ok=True)
+_near = os.path.join(_probe_deep, "accounts.json")
+_root_acc = os.path.join(_probe_root, "accounts.json")
+_orig_program_dir = _gm.program_dir
+
+for _p in (_near, _root_acc):
+    with open(_p, "w", encoding="utf-8") as _f:
+        _f.write("[]")
+
+_gm.program_dir = lambda: _probe_deep
+check("优先读 exe 同目录的 accounts.json", _gm.guess_source(), _near.replace("\\", "/"))
+os.remove(_near)
+check("同级没有时回到安装根的 accounts.json", _gm.guess_source(), _root_acc.replace("\\", "/"))
+_single = os.path.join(_probe_root, "account.json")
+os.remove(_root_acc)
+with open(_single, "w", encoding="utf-8") as _f:
+    _f.write("[]")
+check("也认单数 account.json", _gm.guess_source(), _single.replace("\\", "/"))
+os.remove(_single)
+_gm.program_dir = _orig_program_dir
+
 # ---------------------------------------------------------------- 2. 窗口装配
 demo = os.path.join(HERE, "..", "samples", "demo-accounts.json")
 window = MainWindow(demo)
