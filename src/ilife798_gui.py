@@ -107,6 +107,12 @@ def run_smoke(target: str, source: str) -> int:
         lines.append("status=FAIL")
         lines.append(traceback.format_exc())
         code = 1
+    parent = os.path.dirname(os.path.abspath(target))
+    if parent and not os.path.isdir(parent):
+        try:
+            os.makedirs(parent, exist_ok=True)
+        except Exception:
+            pass
     try:
         with open(target + ".txt", "w", encoding="utf-8") as handle:
             handle.write("\n".join(lines) + "\n")
