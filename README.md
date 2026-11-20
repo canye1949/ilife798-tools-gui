@@ -27,7 +27,7 @@ ILife798 App「积分任务」链路的 PC 移植版：纯 Python 标准库，�
 命令行那套是「能干活」，这一套是「看着像产品」：深色扁平主题、侧边栏三页、底部常驻日志。
 **界面只是壳子**，登录、跑批、到账核验、账号读写全部复用 `ilife798_*.py`，CLI 与 Actions 用法一点没变。
 
-![跑批页](samples/shots/gui-batch.png)
+![跑批页](samples/shots/live-batch.png)
 
 | 页面 | 干什么 |
 |---|---|
@@ -35,7 +35,7 @@ ILife798 App「积分任务」链路的 PC 移植版：纯 Python 标准库，�
 | **账号** | 清单（uid·通道·手机·配额·到期）+ 联网查可用积分与钱包 + 登录 / 改配额 / 复制 uid / 删除 |
 | **设置** | 默认账号源、报告目录与保留份数、probe 与 selftest 入口、版本与致敬 |
 
-![账号页](samples/shots/gui-accounts.png)
+![账号页](samples/shots/live-accounts.png)
 
 ### 装与跑
 
@@ -47,7 +47,7 @@ python src/ilife798_gui.py --source C:/ilife798/accounts.json
 # 免命令行：双击 gui.bat（找不到 PySide6 会提示装依赖并让你退回 run.bat）
 ```
 
-![设置页](samples/shots/gui-settings.png)
+![设置页](samples/shots/live-settings.png)
 
 ### 设计要点（想改皮肤看这里）
 

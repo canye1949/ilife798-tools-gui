@@ -160,7 +160,7 @@ class LogView(QPlainTextEdit):
         self.setReadOnly(True)
         self.setFont(mono_font(9))
         self.setMaximumBlockCount(self.MAX_BLOCKS)
-        self.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.setLineWrapMode(QPlainTextEdit.WidgetWidth)  # 长行折行，别让人横着拖
         self._auto_scroll = True
         self.setPlaceholderText("跑批、登录、查询的输出都会出现在这里")
 
