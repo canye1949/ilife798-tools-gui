@@ -1,6 +1,7 @@
 @echo off
-rem ILife798 图形界面启动器（PySide6）
-rem 需要先装依赖：pip install -r requirements.txt
+rem ILife798 GUI launcher - PySide6.
+rem ASCII only on purpose: Chinese text in a .bat breaks cmd parsing after chcp 65001.
+rem Also: never put a bare ) inside an echo that lives in an if-block - it closes the block.
 chcp 65001 >nul
 setlocal
 set "PYTHONUTF8=1"
@@ -9,27 +10,48 @@ set "HERE=%~dp0"
 
 set "TOOLS=%HERE%tools"
 if not exist "%TOOLS%\ilife798_gui.py" set "TOOLS=%HERE%src"
-if not exist "%TOOLS%\ilife798_gui.py" (
-  echo [ilife798] 找不到 ilife798_gui.py，请把压缩包完整解压。
-  pause
-  exit /b 2
-)
+if not exist "%TOOLS%\ilife798_gui.py" goto nogui
 
+rem Prefer a local dev venv when present - repo layout: repo/../../tmp/pyside6-venv
+set "PY=python.exe"
+set "PYW=pythonw.exe"
+set "VENV=%HERE%..\..\tmp\pyside6-venv\Scripts"
+if not exist "%VENV%\python.exe" set "VENV=%HERE%.venv\Scripts"
+if exist "%VENV%\python.exe" goto usevenv
+goto findpath
+
+:usevenv
+set "PY=%VENV%\python.exe"
+set "PYW=%VENV%\pythonw.exe"
+goto checkdep
+
+:findpath
 where python >nul 2>nul
-if errorlevel 1 (
-  echo [ilife798] 没找到 python，请先安装 Python 3.8+ 并加入 PATH。
-  pause
-  exit /b 2
-)
+if errorlevel 1 goto nopython
 
-python -c "import PySide6" >nul 2>nul
-if errorlevel 1 (
-  echo [ilife798] 还没装界面依赖，先执行：
-  echo            pip install -r requirements.txt
-  echo [ilife798] 不装也能用：run.bat（命令行菜单，零依赖）
-  pause
-  exit /b 3
-)
+:checkdep
+"%PY%" -c "import PySide6" >nul 2>nul
+if errorlevel 1 goto nodep
 
 cd /d "%TOOLS%"
-start "" pythonw ilife798_gui.py
+start "" "%PYW%" ilife798_gui.py %*
+goto :eof
+
+:nogui
+echo [ilife798] ilife798_gui.py not found - extract the whole zip first.
+pause
+exit /b 2
+
+:nopython
+echo [ilife798] Python not found in PATH.
+echo [ilife798] Install Python 3.8+ or download ilife798-exe-win64.zip from the release page.
+pause
+exit /b 2
+
+:nodep
+echo [ilife798] PySide6 is missing in this Python: %PY%
+echo [ilife798] Fix: pip install -r requirements.txt
+echo [ilife798] Or use the prebuilt ilife798-exe-win64.zip - no Python needed.
+echo [ilife798] Or use the CLI instead: run.bat
+pause
+exit /b 3

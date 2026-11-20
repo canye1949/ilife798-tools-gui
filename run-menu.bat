@@ -1,27 +1,35 @@
 @echo off
-rem ILife798 批量任务控制台 —— 双击直接进交互菜单
-rem 便携版：使用本文件旁边的 tools\ 目录，不含任何绝对路径
+rem ILife798 batch console - double click to jump straight into the interactive menu.
+rem ASCII only on purpose: Chinese text in a .bat breaks cmd parsing after chcp 65001.
 chcp 65001 >nul
 setlocal
 set "PYTHONIOENCODING=utf-8"
+set "PYTHONUTF8=1"
 set "HERE=%~dp0"
 set "TOOLS=%HERE%tools"
 
-where python >nul 2>nul
-if errorlevel 1 (
-  echo [ilife798] 没找到 python，请先安装 Python 3.8+ 并加入 PATH。
-  pause
-  exit /b 1
-)
+if not exist "%TOOLS%\ilife798_menu.py" set "TOOLS=%HERE%src"
+if not exist "%TOOLS%\ilife798_menu.py" goto notools
 
-if not exist "%TOOLS%\ilife798_menu.py" (
-  echo [ilife798] tools 目录不完整：%TOOLS%
-  echo [ilife798] 请把压缩包里的 tools 目录和本文件放在一起。
-  pause
-  exit /b 1
-)
+set "PY=python.exe"
+set "VENV=%HERE%..\..\tmp\pyside6-venv\Scripts"
+if exist "%VENV%\python.exe" set "PY=%VENV%\python.exe"
+
+where python >nul 2>nul
+if errorlevel 1 if /i "%PY%"=="python.exe" goto nopython
 
 cd /d "%TOOLS%"
-python ilife798_menu.py
+"%PY%" ilife798_menu.py
 echo.
 pause
+goto :eof
+
+:notools
+echo [ilife798] tools folder missing: %TOOLS%
+pause
+exit /b 1
+
+:nopython
+echo [ilife798] Python not found in PATH.
+pause
+exit /b 1
