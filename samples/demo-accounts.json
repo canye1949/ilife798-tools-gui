@@ -1,0 +1,31 @@
+[
+  {
+    "name": "演示号A",
+    "uid": "1000000000000001",
+    "app_token": "app-demo-token-0001",
+    "mini_token": "mini-demo-token-0001",
+    "phone": "13800000001",
+    "runs_left": 5
+  },
+  {
+    "name": "演示号B",
+    "uid": "1000000000000002",
+    "app_token": "app-demo-token-0002",
+    "phone": "13800000002"
+  },
+  {
+    "name": "演示号C",
+    "uid": "1000000000000003",
+    "mini_token": "mini-demo-token-0003",
+    "phone": "13800000003",
+    "expires_at": "2026-12-31"
+  },
+  {
+    "name": "演示号D",
+    "uid": "1000000000000004",
+    "app_token": "app-demo-token-0004",
+    "mini_token": "mini-demo-token-0004",
+    "phone": "13800000004",
+    "runs_left": 1
+  }
+]

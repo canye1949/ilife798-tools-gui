@@ -1,0 +1,730 @@
+# -*- coding: utf-8 -*-
+"""三个主页面：跑批、账号、设置。
+
+页面只负责「摆控件 + 接信号」，业务一律走 ilife798_gui_workers 里的 Worker。
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from typing import Dict, List, Optional
+
+from PySide6.QtCore import QSettings, Qt, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QUrl
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QProgressBar,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+import ilife798_balance as balance
+import ilife798_batch as batch
+import ilife798_reports as reports
+import ilife798_store as store
+from ilife798_gui_theme import PALETTE, mono_font
+from ilife798_gui_widgets import (
+    Card,
+    PageHeader,
+    StatTile,
+    danger_button,
+    fill_table,
+    ghost_button,
+    make_table,
+    primary_button,
+    selected_row,
+)
+from ilife798_gui_workers import (
+    BatchWorker,
+    InfoWorker,
+    ScriptWorker,
+    load_accounts_from,
+    points_delta,
+    resolve_secrets,
+)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _fmt(value: object, suffix: str = "") -> str:
+    """None 显示成 -，其余原样加后缀。"""
+    if value is None or value == "":
+        return "-"
+    return "%s%s" % (value, suffix)
+
+
+class BatchPage(QWidget):
+    """跑批页：配置 → 跑 → 结果表 → 积分增量表。"""
+
+    sig_log = Signal(str, str)
+    sig_status = Signal(str)
+
+    def __init__(self, source: str = "", parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.source = source
+        self.worker: Optional[BatchWorker] = None
+        self.results: List[object] = []
+        self._started_at = 0.0
+        self._total = 0
+        self._done = 0
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 22, 24, 18)
+        root.setSpacing(14)
+
+        header = PageHeader("跑批", "按账号并发跑积分任务，结束后自动给出积分增量")
+        self.report_button = ghost_button("打开报告目录")
+        self.report_button.clicked.connect(self.open_reports)
+        header.add_action(self.report_button)
+        root.addWidget(header)
+
+        stats = QHBoxLayout()
+        stats.setSpacing(10)
+        self.tile_accounts = StatTile("账号", "0")
+        self.tile_gained = StatTile("本轮积分", "0", "accent")
+        self.tile_verified = StatTile("已核验", "0/0", "ok")
+        self.tile_elapsed = StatTile("耗时", "-")
+        for tile in (self.tile_accounts, self.tile_gained, self.tile_verified, self.tile_elapsed):
+            stats.addWidget(tile)
+        stats.addStretch(1)
+        root.addLayout(stats)
+
+        config = Card("运行设置")
+        root.addWidget(config)
+
+        source_row = QHBoxLayout()
+        source_row.setSpacing(8)
+        source_row.addWidget(QLabel("账号源"))
+        self.source_edit = QLineEdit(source)
+        self.source_edit.setPlaceholderText("C:/ilife798/accounts.json（可逗号分隔多个，也认 backup.json）")
+        source_row.addWidget(self.source_edit, 1)
+        browse = ghost_button("选择…")
+        browse.clicked.connect(self.pick_source)
+        source_row.addWidget(browse)
+        config.add_layout(source_row)
+
+        option_row = QHBoxLayout()
+        option_row.setSpacing(14)
+        option_row.addWidget(QLabel("并发"))
+        self.workers_spin = QSpinBox()
+        self.workers_spin.setRange(1, batch.MAX_CONCURRENCY)
+        self.workers_spin.setValue(batch.DEFAULT_CONCURRENCY)
+        option_row.addWidget(self.workers_spin)
+        option_row.addWidget(QLabel("模式"))
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItems(["按账号并发", "按 uid 串行"])
+        option_row.addWidget(self.mode_combo)
+        option_row.addWidget(QLabel("单任务轮次上限"))
+        self.rounds_spin = QSpinBox()
+        self.rounds_spin.setRange(0, 100)
+        self.rounds_spin.setSpecialValueText("不限")
+        option_row.addWidget(self.rounds_spin)
+        self.dry_check = QCheckBox("dry-run（只打印计划，不发写请求）")
+        option_row.addWidget(self.dry_check)
+        option_row.addStretch(1)
+        self.start_button = primary_button("开始跑批")
+        self.start_button.clicked.connect(self.start_batch)
+        option_row.addWidget(self.start_button)
+        self.stop_button = danger_button("停止")
+        self.stop_button.setEnabled(False)
+        self.stop_button.clicked.connect(self.stop_batch)
+        option_row.addWidget(self.stop_button)
+        config.add_layout(option_row)
+
+        progress_row = QHBoxLayout()
+        progress_row.setSpacing(10)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        self.progress.setFormat("空闲")
+        progress_row.addWidget(self.progress, 1)
+        self.progress_label = QLabel("")
+        self.progress_label.setObjectName("CardHint")
+        progress_row.addWidget(self.progress_label)
+        config.add_layout(progress_row)
+
+        self.result_card = Card("本轮结果")
+        self.result_table = make_table(
+            ["账号", "状态", "获得", "累计", "通道", "说明"], stretch_column=5
+        )
+        self.result_card.add(self.result_table, 1)
+        root.addWidget(self.result_card, 2)
+
+        self.delta_card = Card("积分增量", "对比上次基线；只写回拿到累计积分的账号")
+        self.delta_table = make_table(
+            ["账号", "通道", "当前", "上次", "增量", "状态"], stretch_column=5
+        )
+        self.delta_card.add(self.delta_table, 1)
+        root.addWidget(self.delta_card, 2)
+
+    # ------------------------------------------------------------ 交互
+
+    def set_source(self, source: str) -> None:
+        self.source = source
+        self.source_edit.setText(source)
+
+    def pick_source(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择账号文件", os.path.dirname(self.source_edit.text()) or "C:/ilife798",
+            "账号文件 (*.json);;所有文件 (*.*)",
+        )
+        if path:
+            self.source_edit.setText(path.replace("\\", "/"))
+
+    def open_reports(self) -> None:
+        path = reports.resolve_dir()
+        try:
+            os.makedirs(path, exist_ok=True)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        except Exception as exc:
+            self.sig_log.emit("打开报告目录失败：%s" % exc, "err")
+
+    def start_batch(self) -> None:
+        if self.worker is not None and self.worker.isRunning():
+            return
+        source = self.source_edit.text().strip()
+        if not source:
+            self.sig_log.emit("先填账号源", "err")
+            return
+        try:
+            accounts = load_accounts_from(source)
+        except Exception as exc:
+            self.sig_log.emit("读账号失败：%s" % exc, "err")
+            return
+        if not accounts:
+            self.sig_log.emit("账号源里没有可用账号（缺 uid 或 token）", "err")
+            return
+
+        self.source = source
+        self.results = []
+        self._total = len(accounts)
+        self._done = 0
+        self._started_at = time.time()
+        fill_table(self.result_table, [])
+        fill_table(self.delta_table, [])
+        self.tile_accounts.set_value(str(len(accounts)))
+        self.tile_gained.set_value("0", "accent")
+        self.tile_verified.set_value("0/%d" % len(accounts))
+        self.tile_elapsed.set_value("…")
+        self.progress.setRange(0, len(accounts))
+        self.progress.setValue(0)
+        self.progress.setFormat("0/%d" % len(accounts))
+        self.progress_label.setText("")
+        self.start_button.setEnabled(False)
+        self.stop_button.setEnabled(True)
+
+        mode = "parallel" if self.mode_combo.currentIndex() == 0 else "sequential"
+        dry = self.dry_check.isChecked()
+        worker = BatchWorker(
+            accounts,
+            workers=self.workers_spin.value(),
+            mode=mode,
+            dry_run=dry,
+            max_rounds=self.rounds_spin.value(),
+            parent=self,
+        )
+        worker.sig_log.connect(self.sig_log)
+        worker.sig_progress.connect(self.on_progress)
+        worker.sig_account_start.connect(self.on_account_start)
+        worker.sig_account_done.connect(self.on_account_done)
+        worker.sig_done.connect(self.on_done)
+        worker.finished.connect(worker.deleteLater)
+        self.worker = worker
+        self.sig_log.emit("开始跑批：%d 个账号 · %s · 并发 %d%s" % (
+            len(accounts), "串行" if mode == "sequential" else "并发",
+            self.workers_spin.value(), " · dry-run" if dry else ""), "accent")
+        self.sig_status.emit("跑批中…")
+        worker.start()
+
+    def stop_batch(self) -> None:
+        if self.worker is not None and self.worker.isRunning():
+            self.worker.request_stop()
+            self.stop_button.setEnabled(False)
+            self.sig_log.emit("已请求停止（当前任务收尾后退出）", "warn")
+
+    # ------------------------------------------------------------ 回调
+
+    def on_account_start(self, index: int, total: int, label: str) -> None:
+        self.progress_label.setText("正在跑 %s（%d/%d）" % (label, index, total))
+
+    def on_progress(self, progress) -> None:
+        text = progress.text(None) if hasattr(progress, "text") else str(progress)
+        self.progress_label.setText(text)
+
+    def on_account_done(self, result, index: int, total: int) -> None:
+        self.results.append(result)
+        self._done += 1
+        self.progress.setValue(min(self._done, self._total))
+        self.progress.setFormat("%d/%d" % (self._done, self._total))
+        gained = int(getattr(result, "gained", 0) or 0)
+        verified = bool(getattr(result, "verified", False))
+        if verified and gained > 0:
+            state_text, tone = "成功", "ok"
+        elif verified:
+            state_text, tone = "无新增", "dim"
+        else:
+            state_text, tone = "未核验", "warn"
+        row = self.result_table.rowCount()
+        self.result_table.insertRow(row)
+        values = [
+            str(getattr(result, "label", "")),
+            state_text,
+            "+%d" % gained if gained else "0",
+            _fmt(getattr(result, "total", None)),
+            str(getattr(result, "channel", "") or "-"),
+            str(getattr(result, "message", "")),
+        ]
+        colors = [None, tone, "ok" if gained else None, None, None, None]
+        from ilife798_gui_widgets import set_row
+        set_row(self.result_table, row, values, colors)
+        self.result_table.scrollToBottom()
+        self.tile_gained.set_value(str(sum(int(getattr(r, 'gained', 0) or 0) for r in self.results)), "accent")
+        self.tile_verified.set_value("%d/%d" % (
+            sum(1 for r in self.results if getattr(r, "verified", False)), self._total))
+        self.sig_log.emit("%s → %s" % (getattr(result, 'label', ''), getattr(result, 'message', '')), tone)
+
+    def on_done(self, results, stopped: bool, error: str) -> None:
+        self.start_button.setEnabled(True)
+        self.stop_button.setEnabled(False)
+        elapsed = time.time() - self._started_at
+        self.tile_elapsed.set_value("%.1fs" % elapsed)
+        self.sig_status.emit("就绪")
+        if error:
+            self.progress.setFormat("失败")
+            return
+        if stopped:
+            self.progress.setFormat("已停止")
+        else:
+            self.progress.setFormat("完成")
+            self.progress.setValue(self._total)
+        if not results:
+            return
+        # 结束后补一张积分增量表，并写回基线
+        try:
+            rows, summary = points_delta(results)
+        except Exception as exc:
+            self.sig_log.emit("算积分增量失败：%s" % exc, "warn")
+            return
+        table_rows = []
+        colors = []
+        for row in rows:
+            delta = row.get("delta")
+            status = str(row.get("status") or "")
+            tone = {
+                "UP": "ok",
+                "DOWN": "err",
+                "ERROR": "warn",
+                "NEW": "accent",
+            }.get(status)
+            table_rows.append([
+                str(row.get("label") or "-"),
+                str(row.get("channel") or "-"),
+                _fmt(row.get("total")),
+                _fmt(row.get("previous_total")),
+                ("%+d" % delta) if delta is not None else "-",
+                balance.STATUS_LABELS.get(status, status),
+            ])
+            colors.append([None, None, None, None, tone, tone])
+        fill_table(self.delta_table, table_rows, colors)
+        self.sig_log.emit(balance.summary_line(rows), "ok")
+
+
+class AccountsPage(QWidget):
+    """账号页：清单 + 联网积分 + 登录 / 删除 / 改配额。"""
+
+    sig_log = Signal(str, str)
+    sig_status = Signal(str)
+
+    HEADERS = ["#", "账号", "uid", "通道", "手机", "配额", "到期", "可用积分", "钱包", "备注"]
+
+    def __init__(self, source: str = "", parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.source = source
+        self.accounts: List[Dict[str, object]] = []
+        self.raw_entries: Dict[str, Dict[str, object]] = {}
+        self.paths: List[str] = []
+        self.info_results: List[Dict[str, object]] = []
+        self.info_worker: Optional[InfoWorker] = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 22, 24, 18)
+        root.setSpacing(14)
+
+        header = PageHeader("账号", "清单、配额、积分都在这里；登录/删除/改配额都作用于直接打开的那个文件")
+        self.refresh_button = ghost_button("刷新清单")
+        self.refresh_button.clicked.connect(self.reload)
+        header.add_action(self.refresh_button)
+        self.info_button = primary_button("联网查积分")
+        self.info_button.clicked.connect(self.fetch_info)
+        header.add_action(self.info_button)
+        root.addWidget(header)
+
+        stats = QHBoxLayout()
+        stats.setSpacing(10)
+        self.tile_total = StatTile("账号总数", "0")
+        self.tile_dual = StatTile("双通道", "0", "accent")
+        self.tile_points = StatTile("可用积分合计", "-", "ok")
+        self.tile_quota = StatTile("次数将尽", "0")
+        for tile in (self.tile_total, self.tile_dual, self.tile_points, self.tile_quota):
+            stats.addWidget(tile)
+        stats.addStretch(1)
+        root.addLayout(stats)
+
+        card = Card()
+        root.addWidget(card, 1)
+        self.table = make_table(self.HEADERS, stretch_column=9)
+        self.table.itemSelectionChanged.connect(self.on_selection)
+        card.add(self.table, 1)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.login_button = primary_button("登录选中账号")
+        self.login_button.clicked.connect(self.login_selected)
+        actions.addWidget(self.login_button)
+        self.quota_button = ghost_button("改配额")
+        self.quota_button.clicked.connect(self.edit_quota)
+        actions.addWidget(self.quota_button)
+        self.copy_button = ghost_button("复制 uid")
+        self.copy_button.clicked.connect(self.copy_uid)
+        actions.addWidget(self.copy_button)
+        actions.addStretch(1)
+        self.delete_button = danger_button("删除选中账号")
+        self.delete_button.clicked.connect(self.delete_selected)
+        actions.addWidget(self.delete_button)
+        self.dir_button = ghost_button("打开数据目录")
+        self.dir_button.clicked.connect(self.open_data_dir)
+        actions.addWidget(self.dir_button)
+        card.add_layout(actions)
+
+    # ------------------------------------------------------------ 数据
+
+    def set_source(self, source: str) -> None:
+        self.source = source
+        self.reload()
+
+    def reload(self) -> None:
+        try:
+            self.accounts = load_accounts_from(self.source) if self.source else []
+        except Exception as exc:
+            self.accounts = []
+            self.sig_log.emit("读账号失败：%s" % exc, "err")
+        self.paths = []
+        for part in (self.source or "").replace(";", ",").split(","):
+            path = part.strip().strip('"')
+            if path and os.path.isfile(path):
+                self.paths.append(path)
+        self.raw_entries = self._read_raw_entries()
+        self.info_results = []
+        self.render()
+
+    def _read_raw_entries(self) -> Dict[str, Dict[str, object]]:
+        """直接读账号文件的原始条目：load_accounts 只保留 uid/token，配额字段会丢。"""
+        entries: Dict[str, Dict[str, object]] = {}
+        import json
+        for path in self.paths:
+            try:
+                with open(path, 'r', encoding='utf-8') as handle:
+                    data = json.load(handle)
+            except Exception:
+                continue
+            items = data if isinstance(data, list) else (data.get('accounts') or [])
+            for item in items:
+                if isinstance(item, dict) and item.get('uid'):
+                    entries[str(item['uid'])] = item
+        return entries
+
+    def render(self) -> None:
+        rows: List[List[str]] = []
+        colors: List[List[Optional[str]]] = []
+        tooltips: List[str] = []
+        for index, account in enumerate(self.accounts, start=1):
+            uid = str(account.get("uid") or "")
+            phone = str(account.get("phone") or "")
+            if len(phone) > 7:
+                phone = phone[:3] + "****" + phone[-4:]
+            channels = "+".join(
+                name for name, key in (("App", "app_token"), ("小程序", "mini_token")) if account.get(key)
+            ) or "无"
+            import ilife798_quota as quota
+            raw = self.raw_entries.get(uid) or account
+            runs = quota.runs_left(raw)
+            days = quota.days_left(raw)
+            dead = quota.is_dead(raw)
+            info = self.info_results[index - 1] if index - 1 < len(self.info_results) else {}
+            available = info.get("available")
+            wallet = info.get("wallet_total")
+            note = str(info.get("error") or "")
+            rows.append([
+                str(index),
+                store.label_of(account),
+                (uid[:10] + "…") if len(uid) > 10 else (uid or "-"),
+                channels,
+                phone or "-",
+                _fmt(runs, " 次") if runs is not None else "不限",
+                _fmt(days, " 天") if days is not None else "不过期",
+                _fmt(available),
+                _fmt(wallet),
+                note,
+            ])
+            row_colors: List[Optional[str]] = [None] * len(rows[-1])
+            if dead:
+                row_colors = ["err"] * len(rows[-1])
+            elif runs is not None and runs <= 2:
+                row_colors[5] = "warn"
+            elif days is not None and days <= 3:
+                row_colors[6] = "warn"
+            if available is not None and not dead:
+                row_colors[7] = "ok"
+            colors.append(row_colors)
+            tooltips.append("uid=%s" % uid)
+        fill_table(self.table, rows, colors, tooltips)
+        dual = sum(1 for a in self.accounts if a.get("app_token") and a.get("mini_token"))
+        near = 0
+        import ilife798_quota as quota2
+        for account in self.accounts:
+            runs = quota2.runs_left(account)
+            days = quota2.days_left(account)
+            if (runs is not None and runs <= 2) or (days is not None and days <= 3):
+                near += 1
+        total_points = sum(int(r.get("available") or 0) for r in self.info_results if r.get("available"))
+        self.tile_total.set_value(str(len(self.accounts)))
+        self.tile_dual.set_value(str(dual), "accent")
+        self.tile_points.set_value(str(total_points) if self.info_results else "-", "ok")
+        self.tile_quota.set_value(str(near), "ok" if near == 0 else "normal")
+        self.sig_status.emit("账号 %d 个" % len(self.accounts))
+
+    # ------------------------------------------------------------ 联网查积分
+
+    def fetch_info(self) -> None:
+        if not self.accounts:
+            self.sig_log.emit("没有账号可查", "err")
+            return
+        if self.info_worker is not None and self.info_worker.isRunning():
+            return
+        self.info_button.setEnabled(False)
+        self.sig_log.emit("联网查询 %d 个账号的积分与钱包…" % len(self.accounts), "accent")
+        worker = InfoWorker(self.accounts, workers=3, parent=self)
+        worker.sig_log.connect(self.sig_log)
+        worker.sig_done.connect(self.on_info)
+        worker.finished.connect(worker.deleteLater)
+        self.info_worker = worker
+        worker.start()
+
+    def on_info(self, results, error: str) -> None:
+        self.info_button.setEnabled(True)
+        if error:
+            self.sig_log.emit("查询失败：%s" % error, "err")
+            return
+        self.info_results = list(results or [])
+        self.render()
+        ok_count = sum(1 for r in self.info_results if r.get("available") is not None)
+        self.sig_log.emit("查询完成：%d/%d 个账号拿到可用积分" % (ok_count, len(self.info_results)), "ok")
+
+    # ------------------------------------------------------------ 选中操作
+
+    def current_account(self) -> Optional[Dict[str, object]]:
+        row = selected_row(self.table)
+        if 0 <= row < len(self.accounts):
+            return self.accounts[row]
+        return None
+
+    def on_selection(self) -> None:
+        has = self.current_account() is not None
+        for button in (self.login_button, self.quota_button, self.copy_button, self.delete_button):
+            button.setEnabled(has)
+
+    def target_path(self) -> str:
+        """写操作落到第一个可写的普通数组文件；没有就用默认账号库。"""
+        for path in self.paths:
+            try:
+                import ilife798_quota as quota
+                if quota.is_plain_array_file(path):
+                    return path
+            except Exception:
+                continue
+        return store.DEFAULT_ACCOUNT_FILE
+
+    def login_selected(self) -> None:
+        from ilife798_gui_dialogs import LoginDialog
+        account = self.current_account()
+        phone = str((account or {}).get("phone") or "")
+        is_mini = bool((account or {}).get("mini_token")) and not bool((account or {}).get("app_token"))
+        dialog = LoginDialog(self.target_path(), is_mini=is_mini, phone=phone, parent=self)
+        if dialog.exec():
+            payload = dialog.payload
+            self.sig_log.emit("登录成功：uid=%s，已写入账号库" % payload.get("uid"), "ok")
+            self.reload()
+
+    def edit_quota(self) -> None:
+        from ilife798_gui_dialogs import QuotaDialog
+        account = self.current_account()
+        if account is None:
+            return
+        path = self.target_path()
+        dialog = QuotaDialog(path, account, parent=self)
+        if dialog.exec():
+            self.sig_log.emit("配额已更新：%s" % store.label_of(account), "ok")
+            self.reload()
+
+    def copy_uid(self) -> None:
+        account = self.current_account()
+        if account is None:
+            return
+        from PySide6.QtWidgets import QApplication
+        QApplication.clipboard().setText(str(account.get("uid") or ""))
+        self.sig_log.emit("已复制 uid：%s" % account.get("uid"), "info")
+
+    def delete_selected(self) -> None:
+        account = self.current_account()
+        if account is None:
+            return
+        label = store.label_of(account)
+        confirm = QMessageBox.question(
+            self, "删除账号",
+            "确定删除 %s？\n\n它的 app_token / mini_token 会一起消失，旧文件会留 .bak。" % label,
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if confirm != QMessageBox.Yes:
+            return
+        path = self.target_path()
+        try:
+            result = store.delete_entries(path, str(account.get("uid") or ""))
+        except Exception as exc:
+            self.sig_log.emit("删除失败：%s" % exc, "err")
+            return
+        if result.get("removed"):
+            self.sig_log.emit("已删除 %s（剩 %s 条）" % (label, result.get("kept")), "warn")
+        else:
+            self.sig_log.emit("没删到 %s" % label, "err")
+        self.reload()
+
+    def open_data_dir(self) -> None:
+        path = os.path.dirname(store.DEFAULT_ACCOUNT_FILE) or "C:/ilife798"
+        try:
+            os.makedirs(path, exist_ok=True)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        except Exception as exc:
+            self.sig_log.emit("打开目录失败：%s" % exc, "err")
+
+
+class SettingsPage(QWidget):
+    """设置页：路径、并发默认值、自检/probe 入口、关于。"""
+
+    sig_log = Signal(str, str)
+    sig_source_changed = Signal(str)
+
+    def __init__(self, source: str = "", parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.settings = QSettings("ilife798", "gui")
+        self.source = source
+        self.script_worker: Optional[ScriptWorker] = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 22, 24, 18)
+        root.setSpacing(14)
+        root.addWidget(PageHeader("设置", "路径与默认值；自检和 probe 的结果直接进日志面板"))
+
+        path_card = Card("路径")
+        root.addWidget(path_card)
+        source_row = QHBoxLayout()
+        source_row.addWidget(QLabel("默认账号源"))
+        self.source_edit = QLineEdit(self.settings.value("source", source, str))
+        source_row.addWidget(self.source_edit, 1)
+        save_source = ghost_button("保存")
+        save_source.clicked.connect(self.save_source)
+        source_row.addWidget(save_source)
+        path_card.add_layout(source_row)
+
+        report_row = QHBoxLayout()
+        report_row.addWidget(QLabel("报告目录"))
+        self.report_edit = QLineEdit(reports.resolve_dir())
+        self.report_edit.setReadOnly(True)
+        report_row.addWidget(self.report_edit, 1)
+        path_card.add_layout(report_row)
+
+        keep_row = QHBoxLayout()
+        keep_row.addWidget(QLabel("报告保留份数"))
+        self.keep_spin = QSpinBox()
+        self.keep_spin.setRange(0, 999)
+        self.keep_spin.setValue(int(self.settings.value("reports_keep", reports.DEFAULT_KEEP)))
+        self.keep_spin.setSpecialValueText("不限")
+        keep_row.addWidget(self.keep_spin)
+        save_keep = ghost_button("保存")
+        save_keep.clicked.connect(self.save_keep)
+        keep_row.addWidget(save_keep)
+        keep_row.addStretch(1)
+        path_card.add_layout(keep_row)
+
+        health_card = Card("自检", "都是只读操作：probe 打一次网关，selftest 跑离线用例")
+        root.addWidget(health_card)
+        health_row = QHBoxLayout()
+        health_row.setSpacing(8)
+        probe = ghost_button("网关 / 盐 / token 探测")
+        probe.clicked.connect(lambda: self.run_script(["probe"]))
+        health_row.addWidget(probe)
+        selftest = ghost_button("跑离线自检")
+        selftest.clicked.connect(lambda: self.run_script(["selftest"]))
+        health_row.addWidget(selftest)
+        health_row.addStretch(1)
+        health_card.add_layout(health_row)
+
+        about_card = Card("关于")
+        root.addWidget(about_card)
+        about = QLabel(
+            "ILife798 PC · PySide6 界面<br>"
+            "协议与签名来自 <a href='https://github.com/ilife798/ilife798'>ilife798/ilife798</a>（慧生活 798 三方端），"
+            "原项目也感谢 <a href='https://github.com/Jursin'>Jursin</a> 的工作。<br>"
+            "界面只是壳子：登录、跑批、到账核验的业务代码和 CLI 完全共用。"
+        )
+        about.setWordWrap(True)
+        about.setObjectName("CardHint")
+        about.setOpenExternalLinks(True)
+        about_card.add(about)
+
+        lib_row = QHBoxLayout()
+        lib_row.addWidget(QLabel("版本"))
+        from PySide6 import __version__ as pyside_version
+        from PySide6.QtCore import qVersion
+        lib_row.addWidget(QLabel("PySide6 %s · Qt %s · Python %s" % (
+            pyside_version, qVersion(), sys.version.split()[0])))
+        lib_row.addStretch(1)
+        about_card.add_layout(lib_row)
+
+        root.addStretch(1)
+
+    def save_source(self) -> None:
+        value = self.source_edit.text().strip()
+        self.settings.setValue("source", value)
+        self.sig_source_changed.emit(value)
+        self.sig_log.emit("默认账号源已保存：%s" % value, "ok")
+
+    def save_keep(self) -> None:
+        self.settings.setValue("reports_keep", self.keep_spin.value())
+        self.sig_log.emit("报告保留份数：%d" % self.keep_spin.value(), "ok")
+
+    def run_script(self, argv: List[str]) -> None:
+        if self.script_worker is not None and self.script_worker.isRunning():
+            self.sig_log.emit("上一个自检还在跑", "warn")
+            return
+        script = os.path.join(HERE, "ilife798_pc.py")
+        command = [sys.executable, script] + argv
+        self.sig_log.emit("执行：%s" % " ".join(command[1:]), "accent")
+        worker = ScriptWorker(command, parent=self)
+        worker.sig_log.connect(self.sig_log)
+        worker.sig_done.connect(lambda code: self.sig_log.emit(
+            "自检结束，退出码 %d" % code, "ok" if code == 0 else "err"))
+        worker.finished.connect(worker.deleteLater)
+        self.script_worker = worker
+        worker.start()

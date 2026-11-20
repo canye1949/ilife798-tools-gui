@@ -1,0 +1,3 @@
+# GUI 运行时依赖（CLI 不需要这些，纯标准库照样跑）
+# 用 PySide6-Essentials 而不是完整 PySide6：少带 QtWebEngine/QtCharts 等 500MB 模块
+PySide6-Essentials>=6.8,<6.10

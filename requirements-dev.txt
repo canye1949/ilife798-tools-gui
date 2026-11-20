@@ -1,0 +1,4 @@
+-r requirements.txt
+
+# 打包 exe
+pyinstaller>=6.10

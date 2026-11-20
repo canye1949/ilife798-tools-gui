@@ -22,6 +22,56 @@ ILife798 App「积分任务」链路的 PC 移植版：纯 Python 标准库，�
 
 > 协议与接口的著作权归原作者；本仓库仅做学习与自用层面的移植，不含任何破解或绕过授权的内容。
 
+## 图形界面（PySide6）
+
+命令行那套是「能干活」，这一套是「看着像产品」：深色扁平主题、侧边栏三页、底部常驻日志。
+**界面只是壳子**，登录、跑批、到账核验、账号读写全部复用 `ilife798_*.py`，CLI 与 Actions 用法一点没变。
+
+![跑批页](samples/shots/gui-batch.png)
+
+| 页面 | 干什么 |
+|---|---|
+| **跑批** | 账号源 / 并发 / 串并模式 / dry-run / 轮次上限 → 开始·停止 → 结果表 + 积分增量表 + 四块汇总指标 |
+| **账号** | 清单（uid·通道·手机·配额·到期）+ 联网查可用积分与钱包 + 登录 / 改配额 / 复制 uid / 删除 |
+| **设置** | 默认账号源、报告目录与保留份数、probe 与 selftest 入口、版本与致敬 |
+
+![账号页](samples/shots/gui-accounts.png)
+
+### 装与跑
+
+```bash
+pip install -r requirements.txt      # 只有 PySide6-Essentials，约 70 MB（CLI 不需要）
+python src/ilife798_gui.py           # 自动找 C:/ilife798/accounts.json → extra.json → backup.json
+python src/ilife798_gui.py --source C:/ilife798/accounts.json
+
+# 免命令行：双击 gui.bat（找不到 PySide6 会提示装依赖并让你退回 run.bat）
+```
+
+![设置页](samples/shots/gui-settings.png)
+
+### 设计要点（想改皮肤看这里）
+
+| 文件 | 职责 |
+|---|---|
+| `src/ilife798_gui_theme.py` | 调色板 + QSS 模板 + 字体挑选（`string.Template` 的 `$bg` 占位，改色只动 `PALETTE`） |
+| `src/ilife798_gui_widgets.py` | 卡片、指标块、日志面板、表格工厂 |
+| `src/ilife798_gui_workers.py` | 全部 `QThread`：跑批、查积分、拉验证码、发短信、登录、跑 CLI 子命令 |
+| `src/ilife798_gui_pages.py` | 跑批 / 账号 / 设置三页 |
+| `src/ilife798_gui_dialogs.py` | 登录（图形码 + 短信码）与改配额 |
+| `src/ilife798_gui_main.py` | 主窗：侧边栏 + 页面栈 + 日志分栏 + 状态栏 |
+
+几条刻意的约定：
+
+- **线程不碰控件**：业务函数只 emit 信号，界面在主线程更新；跑批的停止走 `StopToken`，和 CLI 同一条取消路径。
+- **表格用 `QTableWidget` 够用**：账号几十到几百行、结果每轮一行，没必要上 Model/View；刷新整表时先 `setUpdatesEnabled(False)`。
+- **日志是唯一的输出口**：`print` 的 CLI 输出被 `ScriptWorker` 逐行接管，颜色按 `ok / warn / err` 分。
+- **配额列直接读原始 JSON**：`load_accounts()` 只保留 uid/token，`runs_left` / `expires_at` 会被丢掉，所以页面另外读一份原始条目按 uid 合并。
+
+### 已知取舍
+
+- 打包成 exe（PyInstaller one-folder ≈ 80 MB）还没接进 release；现在 release 里是源码 + `gui.bat`，需要本机 `pip install`。
+- 登录窗一次处理一个通道；「两个都要」就登录两次（App 1,1 与 小程序 1,5 各一条短信）。
+- 主题只有深色一套：亮色要另配一套 `PALETTE` 并给 `apply_theme` 加参数。
 ## 目录
 
 | 路径 | 说明 |
@@ -38,6 +88,10 @@ ILife798 App「积分任务」链路的 PC 移植版：纯 Python 标准库，�
 | `tests/` | 离线测试：单元、mock 端到端、多账号并发、配额、登录轮次、积分增量 |
 | `src/ilife798_captcha_gui.py` | 验证码小窗（tkinter）：放大显示 + 输入框 + 换一张，默认方式 |
 | `src/ilife798_captcha.py` | 验证码终端渲染：纯标准库解 PNG + Otsu 二值化，无窗口时兜底 |
+| `src/ilife798_gui.py` | 图形界面入口（PySide6） |
+| `src/ilife798_gui_theme.py` / `_widgets` / `_workers` / `_pages` / `_dialogs` / `_main` | 界面主题、零件、后台线程、三页、对话框、主窗 |
+| `run.bat` / `gui.bat` | 命令行菜单 / 图形界面 启动脚本 |
+| `requirements.txt` | GUI 依赖（PySide6-Essentials；CLI 不需要） |
 | `src/ilife798_env.py` | 运行环境自检 + 自动补全（Python 版本 / 编码 / 标准库 / 目录 / 账号文件 / 网关） |
 | `setup.bat` | 双击做环境自检，能补的自动补 |
 | `.github/workflows/ilife798.yml` | GitHub Actions：push/PR 跑测试，定时/手动跑任务 |

@@ -23,8 +23,19 @@ state/
 build/
 *.zip
 
+# 本地 GUI 开发环境（不要提交）
+tmp/pyside6-venv/
+.venv/
+build-gui/
+dist/
+*.spec
+
 # 编辑器 / 系统
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
+
+tmp*/
+_fix.py
+

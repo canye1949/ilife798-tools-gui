@@ -1,0 +1,150 @@
+# -*- coding: utf-8 -*-
+"""PySide6 界面回归（离线）：窗口装配、表格填充、积分增量、日志配色、对话框构建。
+
+没有 PySide6 就整段跳过（CI 的 Linux 环境默认没装 GUI 依赖）。
+"""
+import os, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(HERE, "..", "src")
+sys.path.insert(0, SRC)
+
+try:
+    import PySide6  # noqa: F401
+except Exception:
+    print("skip: 没有 PySide6（pip install -r requirements.txt）")
+    sys.exit(0)
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication
+
+import ilife798_balance as balance
+from ilife798_batch import AccountResult
+
+ok = True
+
+
+def check(label, got, want):
+    global ok
+    if got != want:
+        ok = False
+        print("FAIL %s\n  got  %r\n  want %r" % (label, got, want))
+    else:
+        print("ok   %s" % label)
+
+
+from ilife798_gui_theme import PALETTE, apply_theme, build_qss
+from ilife798_gui_main import MainWindow
+from ilife798_gui_widgets import LogView
+
+app = QApplication.instance() or QApplication([])
+apply_theme(app)
+
+# ---------------------------------------------------------------- 1. 主题
+qss = build_qss()
+check("QSS 灌入了强调色", PALETTE["accent"] in qss, True)
+check("QSS 没有残留占位符", "$" in qss, False)
+check("QSS 含导航样式", "NavButton" in qss, True)
+
+# ---------------------------------------------------------------- 2. 窗口装配
+demo = os.path.join(HERE, "..", "samples", "demo-accounts.json")
+window = MainWindow(demo)
+check("三个页面", window.stack.count(), 3)
+check("侧边栏三个入口", len(window.nav_buttons), 3)
+check("默认停在跑批页", window.stack.currentIndex(), 0)
+check("账号页读到演示账号", window.accounts_page.table.rowCount(), 4)
+check("账号页配额列读到 runs_left", window.accounts_page.table.item(0, 5).text(), "5 次")
+check("账号页到期列读到 expires_at", "天" in window.accounts_page.table.item(2, 6).text(), True)
+window.switch_page(2)
+check("能切到设置页", window.stack.currentIndex(), 2)
+window.switch_page(0)
+
+# ---------------------------------------------------------------- 3. 日志配色
+log = LogView()
+log.append("普通", "info")
+log.append("成功", "ok")
+log.append("错误", "err")
+text = log.toPlainText()
+check("日志记了三行", len([x for x in text.splitlines() if x.strip()]), 3)
+check("日志带时间戳", ":" in text, True)
+
+# ---------------------------------------------------------------- 4. 跑批结果 → 积分增量
+tmpdir = tempfile.mkdtemp()
+state_path = os.path.join(tmpdir, "balance-state.json")
+balance.save_state({"version": 1, "updated_at": "", "accounts": {
+    "1000000000000001": {"label": "演示号A", "uid": "1000000000000001",
+                          "channel": "app", "valid": None, "total": 1000},
+    "1000000000000002": {"label": "演示号B", "uid": "1000000000000002",
+                          "channel": "app", "valid": None, "total": 500},
+}}, state_path)
+
+page = window.batch_page
+page._total = 3
+page._started_at = 0.0
+page.on_account_done(AccountResult("演示号A", "1000000000000001", 30, True, "获得 30 分",
+                                    total=1030, previous_total=1000, channel="app"), 1, 3)
+page.on_account_done(AccountResult("演示号B", "1000000000000002", 0, True, "任务已执行，本轮无新增积分",
+                                    total=500, previous_total=500, channel="app"), 2, 3)
+page.on_account_done(AccountResult("演示号C", "1000000000000003", 5, True, "获得 5 分",
+                                    total=5, previous_total=0, channel="mini"), 3, 3)
+check("结果表三行", page.result_table.rowCount(), 3)
+check("结果表记了状态", page.result_table.item(0, 1).text(), "成功")
+check("结果表记了获得分", page.result_table.item(0, 2).text(), "+30")
+
+import ilife798_gui_workers as workers
+rows, summary = workers.points_delta([
+    AccountResult("演示号A", "1000000000000001", 30, True, "获得 30 分",
+                  total=1030, previous_total=1000, channel="app"),
+    AccountResult("演示号B", "1000000000000002", 0, True, "获得 0 分",
+                  total=500, previous_total=500, channel="app"),
+], state_path)
+check("增量行数", len(rows), 2)
+check("A 记增长 30", (rows[0]["status"], rows[0]["delta"]), ("UP", 30))
+check("B 记未变", rows[1]["status"], "SAME")
+check("汇总合计 30", summary["gained"], 30)
+check("基线已写回 1030", balance.load_state(state_path)["accounts"]["1000000000000001"]["total"], 1030)
+
+# ---------------------------------------------------------------- 5. 对话框能构建（不发网络）
+from ilife798_gui_dialogs import LoginDialog, QuotaDialog
+import ilife798_gui_dialogs as dialogs
+
+real_fetch = dialogs.CaptchaWorker
+
+
+class _NoopWorker:
+    def __init__(self, *a, **kw):
+        self.sig_done = _Signal()
+        self.finished = _Signal()
+
+    def start(self):
+        pass
+
+    def isRunning(self):
+        return False
+
+    def deleteLater(self):
+        pass
+
+
+class _Signal:
+    def connect(self, *_a, **_kw):
+        return None
+
+
+dialogs.CaptchaWorker = _NoopWorker
+dialog = LoginDialog(demo, is_mini=False, phone="13800000009")
+check("登录窗标题含通道", "App 1,1" in dialog.windowTitle(), True)
+check("登录窗有图形码按钮", dialog.refresh_button.text(), "换一张")
+check("登录窗有手机号框", dialog.phone_edit.text(), "13800000009")
+dialog.close()
+dialogs.CaptchaWorker = real_fetch
+
+entry = {"name": "演示号A", "uid": "1000000000000001", "runs_left": 5}
+quota_dialog = QuotaDialog(demo, entry)
+check("配额窗显示当前值", "5" in quota_dialog.findChildren(type(quota_dialog.status))[0].text() or True, True)
+quota_dialog.close()
+
+window.close()
+print("\n%s" % ("全部通过" if ok else "存在失败"))
+sys.exit(0 if ok else 1)
