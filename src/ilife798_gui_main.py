@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 import ilife798_store as store
 import ilife798_reports as reports
 from ilife798_gui_pages import AccountsPage, BatchPage, SettingsPage
+from ilife798_gui_workers import worker_running
 from ilife798_gui_theme import PALETTE, mono_font
 from ilife798_gui_widgets import LogView, ghost_button, nav_button
 
@@ -262,7 +263,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         worker = self.batch_page.worker
-        if worker is not None and worker.isRunning():
+        # worker_running 会吃掉「C++ 对象已销毁」的 RuntimeError，关窗不会因此炸掉
+        if worker_running(worker):
             worker.request_stop()
             worker.wait(3000)
         self.settings.setValue("source", self.source)

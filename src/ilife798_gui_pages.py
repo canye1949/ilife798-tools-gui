@@ -53,6 +53,7 @@ from ilife798_gui_workers import (
     load_accounts_from,
     points_delta,
     resolve_secrets,
+    worker_running,
 )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -192,8 +193,12 @@ class BatchPage(QWidget):
             self.sig_log.emit("打开报告目录失败：%s" % exc, "err")
 
     def start_batch(self) -> None:
-        if self.worker is not None and self.worker.isRunning():
+        # 上一轮跑完时 worker 已被 deleteLater 回收，isRunning() 会抛 RuntimeError；
+        # 走 worker_running 才不会把第二次「开始跑批」卡死。
+        if worker_running(self.worker):
+            self.sig_log.emit("上一轮还在跑，等它结束再开始", "warn")
             return
+        self.release_worker()
         source = self.source_edit.text().strip()
         if not source:
             self.sig_log.emit("先填账号源", "err")
@@ -240,7 +245,9 @@ class BatchPage(QWidget):
         worker.sig_account_start.connect(self.on_account_start)
         worker.sig_account_done.connect(self.on_account_done)
         worker.sig_done.connect(self.on_done)
-        worker.finished.connect(worker.deleteLater)
+        # finished 一定要接自己的收尾：只挂 deleteLater 的话，页面上的 self.worker 会变成
+        # 一个指向已销毁 C++ 对象的空壳，下一次点「开始跑批」就炸在这儿。
+        worker.finished.connect(lambda w=worker: self.on_worker_finished(w))
         self.worker = worker
         self.sig_log.emit("开始跑批：%d 个账号 · %s · 并发 %d%s" % (
             len(accounts), "串行" if mode == "sequential" else "并发",
@@ -249,10 +256,47 @@ class BatchPage(QWidget):
         worker.start()
 
     def stop_batch(self) -> None:
-        if self.worker is not None and self.worker.isRunning():
+        if worker_running(self.worker):
             self.worker.request_stop()
             self.stop_button.setEnabled(False)
             self.sig_log.emit("已请求停止（当前任务收尾后退出）", "warn")
+        else:
+            self.stop_button.setEnabled(False)
+
+    def release_worker(self) -> None:
+        """丢掉上一次的线程壳子：引用留着，下一轮判断 isRunning() 就会抛 RuntimeError。"""
+        worker = self.worker
+        self.worker = None
+        if worker is None:
+            return
+        try:
+            worker.deleteLater()
+        except RuntimeError:
+            pass
+
+    def on_worker_finished(self, worker) -> None:
+        """线程真正退出后的收尾：清引用、把按钮复位，保证「再点一次能重新开始」。
+
+        只认「当前这一轮」的线程：上一轮的 finished 迟到（比如刚点了开始又收到旧信号）时
+        直接忽略，别把新一轮的按钮状态按回「空闲」。
+        """
+        if self.worker is not worker:
+            try:
+                worker.deleteLater()
+            except RuntimeError:
+                pass
+            return
+        self.worker = None
+        try:
+            worker.deleteLater()
+        except RuntimeError:
+            pass
+        self.start_button.setEnabled(True)
+        self.stop_button.setEnabled(False)
+        if self._done == 0:
+            # 一个账号都没跑完就退出（启动即失败/启动即被停）：进度条别留在「跑批中」的样子
+            self.progress.setFormat("空闲")
+            self.progress.setValue(0)
 
     # ------------------------------------------------------------ 回调
 
@@ -514,8 +558,9 @@ class AccountsPage(QWidget):
         if not self.accounts:
             self.sig_log.emit("没有账号可查", "err")
             return
-        if self.info_worker is not None and self.info_worker.isRunning():
+        if worker_running(self.info_worker):
             return
+        self.info_worker = None
         self.info_button.setEnabled(False)
         self.sig_log.emit("联网查询 %d 个账号的积分与钱包…" % len(self.accounts), "accent")
         worker = InfoWorker(self.accounts, workers=3, parent=self)
@@ -731,7 +776,7 @@ class SettingsPage(QWidget):
         self.sig_log.emit("报告保留份数：%d" % self.keep_spin.value(), "ok")
 
     def run_script(self, argv: List[str]) -> None:
-        if self.script_worker is not None and self.script_worker.isRunning():
+        if worker_running(self.script_worker):
             self.sig_log.emit("上一个自检还在跑", "warn")
             return
         script = os.path.join(HERE, "ilife798_pc.py")

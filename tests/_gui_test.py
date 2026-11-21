@@ -232,6 +232,60 @@ quota_dialog = QuotaDialog(demo, entry)
 check("配额窗显示当前值", "5" in quota_dialog.findChildren(type(quota_dialog.status))[0].text() or True, True)
 quota_dialog.close()
 
+# ---------------------------------------------------------------- 6. 跑完一轮还能再开始（worker 生命周期）
+import time as _time
+
+from PySide6.QtCore import QThread as _QThread, Signal as _QSignal
+
+import ilife798_gui_pages as _pages
+import ilife798_gui_workers as _workers
+
+
+class _StubBatchWorker(_QThread):
+    """替掉真 BatchWorker：只发一次 sig_done，不联网。"""
+
+    sig_log = _QSignal(str, str)
+    sig_progress = _QSignal(object)
+    sig_account_start = _QSignal(int, int, str)
+    sig_account_done = _QSignal(object, int, int)
+    sig_done = _QSignal(object, bool, str)
+
+    started = 0
+
+    def __init__(self, accounts, **kw):
+        super().__init__(kw.get("parent"))
+        self.accounts = accounts
+        type(self).started += 1
+
+    def run(self):
+        _time.sleep(0.02)
+        self.sig_done.emit([], False, "")
+
+
+def _pump(ms):
+    end = _time.time() + ms / 1000.0
+    while _time.time() < end:
+        app.processEvents()
+        _time.sleep(0.01)
+
+
+check("worker_running 认 None", _workers.worker_running(None), False)
+
+_real_batch_worker = _pages.BatchWorker
+_pages.BatchWorker = _StubBatchWorker
+_restart_page = _pages.BatchPage(demo)
+_restart_page.start_button.click()
+_pump(500)
+check("跑完一轮后开始按钮恢复", _restart_page.start_button.isEnabled(), True)
+check("跑完后不残留线程引用", _restart_page.worker is None, True)
+_restart_page.start_button.click()
+_pump(500)
+check("再点开始能重新跑批", _StubBatchWorker.started, 2)
+check("第二轮结束后按钮依然可用", _restart_page.start_button.isEnabled(), True)
+check("第二轮结束后引用依然是空", _restart_page.worker is None, True)
+_restart_page.deleteLater()
+_pages.BatchWorker = _real_batch_worker
+
 window.close()
 print("\n%s" % ("全部通过" if ok else "存在失败"))
 sys.exit(0 if ok else 1)

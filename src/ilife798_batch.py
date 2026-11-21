@@ -54,7 +54,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -957,15 +959,35 @@ def _make_factory(gateway: str, app_salt: str, mini_salt: str) -> Callable[[Dict
     return factory
 
 
+def clear_stop_flag(path: str) -> bool:
+    """删掉遗留的停止标志；返回是否真的删了东西。
+
+    停止标志是「文件在就等于按了停止」。上一轮停了但文件没删，下一轮一开始看到它
+    就立刻停 —— 表现就是「跑完一次之后再也跑不起来」。开跑前和收尾各清一次。
+    """
+    if not path:
+        return False
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+            return True
+    except OSError as exc:
+        log("清理停止标志失败（%s）：%s" % (path, exc))
+    return False
+
+
 def start_stop_watch(path: str, stop: StopToken) -> Optional[threading.Thread]:
     """监视停止标志文件；文件出现即请求停止（等价于用户按下「停止」）。"""
     if not path:
         return None
+    if clear_stop_flag(path):
+        log("清掉上一轮遗留的停止标志 %s（不然这一轮刚开跑就被叫停）" % path)
 
     def loop() -> None:
         while not stop.stopped:
             if os.path.exists(path):
                 stop.request("检测到停止标志文件 %s" % path)
+                clear_stop_flag(path)  # 用掉就删，下一轮别被它秒停
                 return
             time.sleep(0.5)
 
@@ -1114,6 +1136,7 @@ def cmd_run(args) -> int:
     if removed:
         preview = "、".join(removed[:5]) + ("…" if len(removed) > 5 else "")
         log("按上限清理旧报告 %d 份：%s" % (len(removed), preview))
+    clear_stop_flag(args.stop_file)
     return 0
 
 
@@ -1352,7 +1375,24 @@ def cmd_selftest(_args) -> int:
     except Stopped:
         check("停止后 check 抛 Stopped", "raise", "raise")
 
-    # 4. 并发上限与合并去重（假客户端跑真批量逻辑）
+    # 3b. 停止标志用后即删：上一轮的 STOP 文件不能把下一轮秒停
+    _flag_dir = tempfile.mkdtemp(prefix="ilife798-stop-")
+    _flag = os.path.join(_flag_dir, "STOP")
+    with open(_flag, "w", encoding="utf-8") as _handle:
+        _handle.write("stop")
+    _token = StopToken()
+    start_stop_watch(_flag, _token)
+    time.sleep(0.2)
+    check("遗留 STOP 在开跑时被清掉", os.path.exists(_flag), False)
+    check("清掉遗留标志不算停止", _token.stopped, False)
+    with open(_flag, "w", encoding="utf-8") as _handle:
+        _handle.write("stop")
+    time.sleep(0.7)
+    check("跑中出现的 STOP 会停止", _token.stopped, True)
+    check("跑中的 STOP 用掉就删", os.path.exists(_flag), False)
+    shutil.rmtree(_flag_dir, ignore_errors=True)
+
+    # 4. 并发上限与合并去重
     lock = threading.Lock()
     peak = {"value": 0}
 

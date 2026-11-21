@@ -133,6 +133,23 @@ def points_delta(results: List[AccountResult], state_path: Optional[str] = None)
     return rows, balance.summarize(rows)
 
 
+def worker_running(worker) -> bool:
+    """QThread 是否还在跑；已经被 deleteLater 回收的 QThread 一律算「没在跑」。
+
+    坑在这里：上一轮跑完时 finished 信号连了 deleteLater，C++ 对象已经销毁，
+    但 Python 侧（页面上的 self.worker）还留着那个壳子。再调 isRunning() 会抛
+    RuntimeError（Internal C++ object already deleted）；异常从槽里冒出来，
+    start_batch() 剩下的代码一行都不执行 —— 表现就是「跑完一轮后再点开始没反应」。
+    判断统一走这个函数，别再直接 isRunning()。
+    """
+    if worker is None:
+        return False
+    try:
+        return bool(worker.isRunning())
+    except RuntimeError:
+        return False
+
+
 class BatchWorker(QThread):
     """跑批：包装 BatchRunner + BatchController，只往外发信号。"""
 
