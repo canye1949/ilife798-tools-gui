@@ -663,14 +663,15 @@ def read_entries(path: str) -> List[Dict[str, object]]:
 
 def upsert_entry(entries: List[Dict[str, object]], name: str, uid: str, app_token: str,
                  mini_token: str, expires: str = "", runs: Optional[int] = None,
-                 overwrite: bool = False) -> str:
+                 overwrite: bool = False, require_runs: bool = True) -> str:
     """同 uid 合并、新 uid 追加。规则详见 ilife798_store.upsert_entry。
 
     overwrite=False（录入路径）：只补空字段，不覆盖已有 token。
     overwrite=True（登录路径）：新 token 直接覆盖，重新登录就是为了换掉过期的那个。
     """
     return store.upsert_entry(entries, name, uid, app_token, mini_token,
-                              expires=expires, runs=runs, overwrite=overwrite)
+                              expires=expires, runs=runs, overwrite=overwrite,
+                              require_runs=require_runs)
 
 
 def warn_shape(uid: str, app_token: str, mini_token: str) -> None:
@@ -702,9 +703,12 @@ def cmd_add(argv: List[str]) -> int:
     parser.add_argument("--uid", default="")
     parser.add_argument("--app-token", dest="app_token", default="", help="App 通道 token（1,1）")
     parser.add_argument("--mini-token", dest="mini_token", default="", help="小程序积分通道 token（1,5）")
-    parser.add_argument("--runs", default="", help="可运行次数（如 5），每跑一次批量扣 1，扣完自动删除")
+    parser.add_argument("--runs", default="",
+                        help="可运行次数（必填，如 5），每跑一次批量扣 1，扣完自动删除")
     parser.add_argument("--expires", default="",
                         help="凭证到期日期（2026-12-31 / +30d / 空=不过期），到期后自动删除")
+    parser.add_argument("--allow-unlimited", dest="allow_unlimited", action="store_true",
+                        help="显式建一条「次数不限」的号（默认必须给 --runs）")
     parser.add_argument("--no-color", action="store_true")
     args = parser.parse_args(argv)
 
@@ -720,16 +724,11 @@ def cmd_add(argv: List[str]) -> int:
     if args.uid or args.app_token or args.mini_token:
         expires = ""
         runs = None
-        if str(args.runs or "").strip():
-            try:
-                runs = int(str(args.runs).strip())
-            except ValueError:
-                print(c("--runs 要填整数，例如 --runs 5", "31"))
-                return 1
-            if runs <= 0:
-                print(c("--runs 要大于 0（不填表示不限）", "31"))
-                return 1
-            print(c("配额：可跑 %d 轮" % runs, "33"))
+        ok_runs, runs, runs_note = quota.resolve_runs(args.runs, args.allow_unlimited)
+        if not ok_runs:
+            print(c(runs_note, "31"))
+            return 1
+        print(c("配额：%s" % runs_note, "33"))
         if args.expires:
             ok_parse, expires, note = parse_expiry(args.expires)
             if not ok_parse:
@@ -737,7 +736,8 @@ def cmd_add(argv: List[str]) -> int:
                 return 1
             print(c("凭证到期：%s（%s）" % (expires, note), "33"))
         action = upsert_entry(entries, args.name, args.uid, args.app_token, args.mini_token,
-                              expires=expires, runs=runs)
+                              expires=expires, runs=runs,
+                              require_runs=not args.allow_unlimited)
         warn_shape(args.uid, args.app_token, args.mini_token)
         save_entries(path, entries)
         wrote += 1
@@ -761,16 +761,20 @@ def cmd_add(argv: List[str]) -> int:
                 continue
             warn_shape(uid, app_token, mini_token)
             expires = ""
-            runs = None
-            raw_quota = ask("可运行次数（回车=不限；数字如 5，也可填日期 2026-12-31 / +30d）", "")
-            if raw_quota:
-                ok_parse, parsed_runs, parsed_expires, note = parse_quota(raw_quota)
+            ok_runs, runs, runs_note = quota.ask_required_runs(
+                ask, "可运行次数（必填，1 以上的整数，每跑一次批量扣 1）")
+            if not ok_runs:
+                print(c("  %s，这条先跳过（新账号必须有次数，不留不限）" % runs_note, "33"))
+                continue
+            print(c("  %s" % runs_note, "90"))
+            raw_expiry = ask("凭证到期日（回车=不过期；2026-12-31 / +30d）", "")
+            if raw_expiry:
+                ok_parse, parsed_expires, note = parse_expiry(raw_expiry)
                 if ok_parse:
-                    runs = parsed_runs
                     expires = parsed_expires
-                    print(c("  %s" % note, "90"))
+                    print(c("  到期 %s（%s）" % (expires, note), "90"))
                 else:
-                    print(c("  %s，这条按不限录入" % note, "33"))
+                    print(c("  %s，这条按不过期录入" % note, "33"))
             action = upsert_entry(entries, name, uid, app_token, mini_token,
                                   expires=expires, runs=runs)
             save_entries(path, entries)
@@ -1022,7 +1026,8 @@ def _captcha_view_mode() -> str:
 def login_channel(client, phone: str, is_mini: bool, label: str, target_path: str,
                   name: str = "", key: str = "", graph: str = "", sms: str = "",
                   png_path: str = "", interactive: bool = True, expires: str = "",
-                  runs: Optional[int] = None) -> tuple:
+                  runs: Optional[int] = None,
+                  require_runs: Optional[bool] = None) -> tuple:
     """一个通道的完整登录：拉图形码 → 发短信 → 收短信 → 登录 → 落盘。
 
     两个通道各要一条独立短信（图形码也是各用各的），所以「两个都要」= 本函数跑两次，
@@ -1112,10 +1117,23 @@ def login_channel(client, phone: str, is_mini: bool, label: str, target_path: st
     if not token:
         return False, "登录返回空 token"
     entries = read_entries(target_path)
+    # 新号（uid 与手机号都不在库里）默认必须有配额；老号不重填，沿用原值
+    needed = require_runs
+    if needed is None:
+        existed = store.find_entry(entries, uid) is not None or any(
+            str(item.get("phone") or "").strip() == phone
+            or str(item.get("name") or "").strip() == phone
+            for item in entries
+        )
+        needed = not existed
     # 登录一律覆盖：重新登录通常就是因为旧 token 失效了，留着旧值只会让跑批一直报会话过期
-    action = upsert_entry(entries, name or phone, uid,
-                          "" if is_mini else token, token if is_mini else "",
-                          expires=expires, runs=runs, overwrite=True)
+    try:
+        action = upsert_entry(entries, name or phone, uid,
+                              "" if is_mini else token, token if is_mini else "",
+                              expires=expires, runs=runs, overwrite=True,
+                              require_runs=bool(needed))
+    except store.QuotaRequired as exc:
+        return False, "新账号必须先给可运行次数（runs）：%s" % exc
     save_entries(target_path, entries)
     tail_parts = []
     if runs is not None:
@@ -1155,9 +1173,12 @@ def cmd_login(argv: List[str]) -> int:
     parser.add_argument("--captcha-key2", default="", help="第 2 轮图形码 key")
     parser.add_argument("--graph-code2", default="", help="第 2 轮图形验证码字符")
     parser.add_argument("--sms-code2", default="", help="第 2 轮短信验证码")
-    parser.add_argument("--runs", default="", help="可运行次数（如 5），每跑一次批量扣 1，扣完删除该账号")
+    parser.add_argument("--runs", default="",
+                        help="可运行次数（新账号必填，如 5），每跑一次批量扣 1，扣完删除该账号")
     parser.add_argument("--expires", default="",
                         help="凭证到期日期（2026-12-31 / +30d / 空=不过期），到期后连同凭证一起删掉")
+    parser.add_argument("--allow-unlimited", dest="allow_unlimited", action="store_true",
+                        help="显式建一条「次数不限」的号（默认新号必须给 --runs）")
     parser.add_argument("--no-color", action="store_true")
     args = parser.parse_args(argv)
 
@@ -1170,15 +1191,27 @@ def cmd_login(argv: List[str]) -> int:
 
     expires = (args.expires or "").strip()
     runs: Optional[int] = None
+    known = quota.phone_known(path, args.phone)
     if str(args.runs or "").strip():
-        try:
-            runs = int(str(args.runs).strip())
-        except ValueError:
-            print(c("--runs 要填整数，例如 --runs 5", "31"))
+        ok_runs, runs, runs_note = quota.resolve_runs(args.runs, False)
+        if not ok_runs:
+            print(c(runs_note, "31"))
             return 1
-        if runs <= 0:
-            print(c("--runs 要大于 0（不填表示不限）", "31"))
+        print(c("配额：%s" % runs_note, "33"))
+    elif args.allow_unlimited:
+        runs = None
+        print(c("配额：次数不限（--allow-unlimited 显式放行）", "33"))
+    elif known:
+        print(c("配额：沿用该手机号原有的次数（老号重登不重填）", "90"))
+    elif interactive:
+        ok_runs, runs, runs_note = quota.ask_required_runs(ask, "可运行次数（必填，1 以上的整数）")
+        if not ok_runs:
+            print(c("%s，本次未登录。" % runs_note, "31"))
             return 1
+        print(c("配额：%s" % runs_note, "33"))
+    else:
+        print(c("新账号必须给 --runs N（或 --allow-unlimited）：%s 不在账号库里" % args.phone, "31"))
+        return 1
     if expires:
         ok_parse, normalized, note = parse_expiry(expires)
         if not ok_parse:
@@ -1186,17 +1219,16 @@ def cmd_login(argv: List[str]) -> int:
             return 1
         expires = normalized
         print(c("凭证到期：%s（%s），到期后自动删除该账号" % (expires, note), "33"))
-    if runs is None and not expires and interactive:
-        answer = ask("可运行次数（回车=不限；填数字如 5，也可填日期 2026-12-31 / +30d）", "")
+    if runs is None and known and not args.allow_unlimited:
+        # 老号只补到期日时不该被迫重填次数；给个可选入口，回车就跳过
+        answer = ask("要改次数吗（回车=保持原配额；数字如 5 = 改成 5 轮）", "")
         if answer:
-            ok_parse, parsed_runs, parsed_expires, note = parse_quota(answer)
-            if ok_parse:
+            ok_parse, parsed_runs, _ignored, note = parse_quota(answer)
+            if ok_parse and parsed_runs is not None:
                 runs = parsed_runs
-                if parsed_expires:
-                    expires = parsed_expires
                 print(c("配额：%s" % note, "33"))
             else:
-                print(c("没看懂：%s，本次按不限处理" % note, "33"))
+                print(c("没看懂：%s，保持原配额" % note, "33"))
     if runs is not None:
         print(c("配额：可跑 %d 轮（每跑一次批量扣 1，扣完删除该账号）" % runs, "33"))
 

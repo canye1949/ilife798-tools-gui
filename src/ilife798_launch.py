@@ -487,15 +487,34 @@ def do_login() -> bool:
 
     runs = None
     expires = ""
-    raw_quota = ask("可运行次数（回车=不限；数字如 5，也可填日期 2026-12-31 / +30d）", "")
-    if raw_quota:
-        ok_parse, parsed_runs, parsed_expires, note = menu.parse_quota(raw_quota)
-        if ok_parse:
-            runs = parsed_runs
-            expires = parsed_expires
-            print(c("配额：%s（用完或到期后自动删除该账号）" % note, "33"))
+    import ilife798_quota as quota
+
+    if quota.phone_known(target, phone):
+        # 老号重登：配额沿用原值，只给个可选的修改入口
+        answer = ask("要改次数吗（回车=保持原配额；数字如 5 = 改成 5 轮）", "")
+        if answer:
+            ok_parse, parsed_runs, _ignored, note = menu.parse_quota(answer)
+            if ok_parse and parsed_runs is not None:
+                runs = parsed_runs
+                print(c("配额：%s" % note, "33"))
+            else:
+                print(c("没看懂：%s，保持原配额" % note, "33"))
         else:
-            print(c("没看懂：%s，本次按不限处理" % note, "33"))
+            print(c("配额：沿用该手机号原有的次数（老号重登不重填）", "90"))
+    else:
+        ok_runs, runs, runs_note = quota.ask_required_runs(ask, "可运行次数（新账号必填，1 以上的整数）")
+        if not ok_runs:
+            print(c("%s，本次未登录。" % runs_note, "31"))
+            return False
+        print(c("配额：%s（用完或到期后自动删除该账号）" % runs_note, "33"))
+    raw_expiry = ask("凭证到期日（回车=不过期；2026-12-31 / +30d）", "")
+    if raw_expiry:
+        ok_parse, parsed_expires, note = menu.parse_expiry(raw_expiry)
+        if ok_parse:
+            expires = parsed_expires
+            print(c("凭证到期：%s（%s），到期后自动删除该账号" % (expires, note), "33"))
+        else:
+            print(c("%s，本次按不过期处理" % note, "33"))
 
     results = []
     for index, (is_mini, label) in enumerate(channels, start=1):

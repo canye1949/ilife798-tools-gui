@@ -513,6 +513,11 @@ class AccountsPage(QWidget):
             available = info.get("available")
             wallet = info.get("wallet_total")
             note = str(info.get("error") or "")
+            if not note and info.get("points_missing"):
+                note = "未开通积分"
+            elif not note and info.get("points_source") == "mission-lst":
+                note = "积分取自任务列表"
+            available_text = "未开通" if info.get("points_missing") else _fmt(available)
             rows.append([
                 str(index),
                 store.label_of(account),
@@ -521,7 +526,7 @@ class AccountsPage(QWidget):
                 phone or "-",
                 _fmt(runs, " 次") if runs is not None else "不限",
                 _fmt(days, " 天") if days is not None else "不过期",
-                _fmt(available),
+                available_text,
                 _fmt(wallet),
                 note,
             ])

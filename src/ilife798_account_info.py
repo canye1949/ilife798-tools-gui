@@ -30,6 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, List, Optional
 
 from ilife798_pc import (
+    CODE_POINTS_NOT_FOUND,
     CODE_RATE_LIMITED,
     POINTS_QUERY_ATTEMPTS,
     POINTS_QUERY_RETRY_MS,
@@ -37,6 +38,10 @@ from ilife798_pc import (
     SessionExpired,
     token_pairs,
 )
+
+# code=1「用户不存在积分信息」不是故障，是这个 uid 在积分账本里没有档案：
+# 钱包（另一套账）照样 0.02 元查得到，acc-score 直接拒。单独归类，别混进「失败」。
+POINTS_MISSING = "未开通积分"
 
 
 def _empty_result(account: Dict[str, object]) -> Dict[str, object]:
@@ -54,6 +59,8 @@ def _empty_result(account: Dict[str, object]) -> Dict[str, object]:
         "wallet_name": "",
         "wallet_id": "",
         "wallet_eid": "",
+        "points_missing": False,   # True = 服务端没有这个号的积分档案（code=1）
+        "points_source": "",       # acc-score / mission-lst（兜底命中时标出来）
         "error": "",
         "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -69,10 +76,33 @@ def _wallet_token(account: Dict[str, object]) -> str:
 
 
 def _read_scores(client, account: Dict[str, object], retries: int, retry_ms: int) -> Dict[str, object]:
-    """读一次 acc-score，把可用 / 累计分开返回。App 通道优先，与到账核验同口径。"""
+    """读一次积分：acc-score 为主，code=1 时用任务列表的 accScoreRsp 兜底。
+
+    三层取值顺序（每一层都按 App 通道优先、与到账核验同口径）：
+        1. acc/score/acc-score            —— 正路，validScore / totalScore 都在
+        2. code=1「用户不存在积分信息」    —— 换另一个通道的 token 再试一次
+        3. 仍是 code=1                    —— 改读 mission-lst 的 accScoreRsp（同一份账，App 任务页就是这么显示的）
+    三层都没有，才算「该号未开通积分」，且不算查询失败。
+    """
     label = str(account.get("name") or account.get("uid") or "账号")
     uid = str(account.get("uid") or "")
     errors: List[str] = []
+    missing: List[str] = []
+
+    def hit(channel: str, data: Dict[str, object], source: str) -> Dict[str, object]:
+        return {
+            "label": label,
+            "uid": uid,
+            "channel": channel,
+            "available": data.get("valid"),
+            "accumulated": data.get("total"),
+            "points_missing": False,
+            "points_source": source,
+            "error": "" if data.get("valid") is not None or data.get("total") is not None
+                     else "%s 响应里既没有 validScore 也没有 totalScore" % channel,
+            "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+
     for token, is_app in token_pairs(account):
         channel = "app" if is_app else "mini"
         for attempt in range(max(1, retries)):
@@ -82,6 +112,10 @@ def _read_scores(client, account: Dict[str, object], retries: int, retry_ms: int
                 errors.append("%s 会话过期：%s" % (channel, exc))
                 break
             except ApiError as exc:
+                if exc.code == CODE_POINTS_NOT_FOUND:
+                    # 这个通道没档案：先记下来，别当故障，换下一个 token；都换完再兜底
+                    missing.append(channel)
+                    break
                 errors.append("%s %s" % (channel, exc))
                 if exc.code == CODE_RATE_LIMITED and attempt + 1 < max(1, retries):
                     time.sleep(max(0, retry_ms) / 1000.0)
@@ -90,23 +124,38 @@ def _read_scores(client, account: Dict[str, object], retries: int, retry_ms: int
             except Exception as exc:
                 errors.append("%s %s" % (channel, exc))
                 break
-            return {
-                "label": label,
-                "uid": uid,
-                "channel": channel,
-                "available": data.get("valid"),
-                "accumulated": data.get("total"),
-                "error": "" if data.get("valid") is not None or data.get("total") is not None
-                         else "%s 响应里既没有 validScore 也没有 totalScore" % channel,
-                "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-            }
+            return hit(channel, data, "acc-score")
+
+    # 兜底：所有通道都报 code=1（账号只有单通道时第一次就到这里）
+    if missing and not errors:
+        for token, is_app in token_pairs(account):
+            channel = "app" if is_app else "mini"
+            data = client.points_fallback(token, is_app)
+            if data:
+                result = hit(channel, data, str(data.get("source") or "mission-lst"))
+                if result["available"] is not None or result["accumulated"] is not None:
+                    return result
+        return {
+            "label": label,
+            "uid": uid,
+            "channel": "",
+            "available": None,
+            "accumulated": None,
+            "points_missing": True,
+            "points_source": "",
+            "error": "",
+            "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+
     return {
         "label": label,
         "uid": uid,
         "channel": "",
         "available": None,
         "accumulated": None,
-        "error": "；".join(errors) or "没有可用 token",
+        "points_missing": False,
+        "points_source": "",
+        "error": "；".join(errors) or ("%s（服务端无积分档案，钱包不受影响）" % POINTS_MISSING if missing else "没有可用 token"),
         "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
 
@@ -125,8 +174,12 @@ def query_one(
     result["available"] = scores.get("available")
     result["accumulated"] = scores.get("accumulated")
     result["channel"] = scores.get("channel") or ""
+    result["points_missing"] = bool(scores.get("points_missing"))
+    result["points_source"] = str(scores.get("points_source") or "")
     if scores.get("error"):
         errors.append("积分：%s" % scores["error"])
+    elif result["points_missing"]:
+        result["note"] = POINTS_MISSING
 
     token = _wallet_token(account)
     if not token:
@@ -181,10 +234,13 @@ def check_accounts(
     def one(account: Dict[str, object]) -> Dict[str, object]:
         result = query_one(client_factory(account), account, retries=retries, retry_ms=retry_ms)
         if log_fn:
-            log_fn("%s 可用=%s 累计=%s 钱包=%s%s" % (
+            if result.get("points_missing"):
+                points_text = "未开通积分"
+            else:
+                points_text = "可用=%s 累计=%s" % (_num(result["available"]), _num(result["accumulated"]))
+            log_fn("%s %s 钱包=%s%s" % (
                 result["label"],
-                _num(result["available"]),
-                _num(result["accumulated"]),
+                points_text,
                 _num(result["wallet_total"]),
                 ("（%s）" % result["error"]) if result["error"] else "",
             ))
@@ -242,16 +298,28 @@ def format_table(results: List[Dict[str, object]]) -> List[str]:
     headers = ["账号", "通道", "可用积分", "累计积分", "现金", "赠送", "钱包合计", "钱包", "备注"]
     rows: List[List[str]] = []
     for result in results:
+        # 未开通积分：数字列写「未开通」而不是「-」，一眼能和查失败区分开
+        if result.get("points_missing"):
+            available_text = "未开通"
+            accumulated_text = "未开通"
+        else:
+            available_text = _num(result.get("available"))
+            accumulated_text = _num(result.get("accumulated"))
+        note = str(result.get("error") or "")
+        if not note and result.get("points_missing"):
+            note = POINTS_MISSING
+        elif not note and result.get("points_source") == "mission-lst":
+            note = "积分取自任务列表兜底"
         rows.append([
             str(result.get("label") or "-"),
             str(result.get("channel") or "-"),
-            _num(result.get("available")),
-            _num(result.get("accumulated")),
+            available_text,
+            accumulated_text,
             _num(result.get("cash")),
             _num(result.get("gift")),
             _num(result.get("wallet_total")),
             _clip(str(result.get("wallet_name") or "-"), 14),
-            str(result.get("error") or ""),
+            note,
         ])
     widths = [max([_width(headers[i])] + [_width(row[i]) for row in rows]) for i in range(len(headers))]
     lines = ["  ".join(_pad(headers[i], widths[i]) for i in range(len(headers))).rstrip()]
@@ -273,6 +341,7 @@ def summarize(results: List[Dict[str, object]]) -> Dict[str, object]:
         "total": len(results),
         "points_ok": len(ok),
         "wallet_ok": len(wallet_ok),
+        "points_missing": len([r for r in results if r.get("points_missing")]),
         "failed": len([r for r in results if r.get("error")]),
         "available_sum": available_sum,
         "accumulated_sum": accumulated_sum,
@@ -282,8 +351,9 @@ def summarize(results: List[Dict[str, object]]) -> Dict[str, object]:
 
 def summary_line(results: List[Dict[str, object]]) -> str:
     stats = summarize(results)
-    return "共 %d 个账号：积分查到 %d · 钱包查到 %d · 失败 %d，可用积分合计 %d 分，钱包合计 %s" % (
-        stats["total"], stats["points_ok"], stats["wallet_ok"], stats["failed"],
+    tail = "，另有 %d 个号未开通积分" % stats["points_missing"] if stats["points_missing"] else ""
+    return "共 %d 个账号：积分查到 %d · 钱包查到 %d · 失败 %d%s，可用积分合计 %d 分，钱包合计 %s" % (
+        stats["total"], stats["points_ok"], stats["wallet_ok"], stats["failed"], tail,
         stats["available_sum"], _num(stats["wallet_sum"]),
     )
 

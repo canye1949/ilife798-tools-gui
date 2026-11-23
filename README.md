@@ -242,12 +242,21 @@ bash tests/run_tests.sh                # 与 CI 完全一致的测试入口（�
 
 ```json
 [
-  {"name": "账号A", "uid": "652663612", "app_token": "…", "mini_token": "…"},
-  {"name": "账号B", "uid": "652663613", "app_token": "", "mini_token": "…", "runs_left": 5, "expires_at": "2026-12-31"}
+  {"name": "账号A", "uid": "652663612", "app_token": "…", "mini_token": "…", "runs_left": 5},
+  {"name": "账号B", "uid": "652663613", "app_token": "", "mini_token": "…", "runs_left": 3, "expires_at": "2026-12-31"}
 ]
 ```
 
-`runs_left` 每跑一轮扣 1，扣到 0 自动删除该账号；`expires_at` 到期同样删除。两字段都可省略。
+`runs_left` 每跑一轮扣 1，扣到 0 自动删除该账号；`expires_at` 到期同样删除。
+
+**配额规则（2026-11-23 起）**
+
+| 场景 | 行为 |
+|---|---|
+| 录入 / 登录**新账号** | 必须手动给次数（1 以上的整数）；不给就拒写，不再默认不限 |
+| 老账号重登 / 补另一通道 | 沿用文件里原有的 `runs_left`，不用重填，也不会被抹掉 |
+| 确实要建一条不限次数的号 | 显式加 `--allow-unlimited`（GUI 里是老号清空次数那一路） |
+| 存量没写 `runs_left` 的老数据 | 按旧语义当作不限，跑批照常；想收紧就用「改配额」填上数字 |
 
 ## 手机号登录（自动保存 token）
 
@@ -257,6 +266,12 @@ python src/ilife798_pc.py login --phone 13800000000
 
 # 小程序通道 1,5
 python src/ilife798_pc.py login --phone 13800000000 --mini
+
+# 新号必须给次数（不给会被拒，退出码 1）
+python src/ilife798_pc.py login --phone 13800000000 --runs 5
+
+# 显式建一条不限次数的号
+python src/ilife798_pc.py login --phone 13800000000 --allow-unlimited
 
 # 只打印、不写文件
 python src/ilife798_pc.py login --phone 13800000000 --no-save
@@ -297,8 +312,8 @@ python src/ilife798_pc.py login --phone 13800000000 --no-save
 | `[2] 清单 + 余额` | 联网查**可用积分**和**钱包合计**（每号两个只读 GET，先打 `查询中 n/总` 进度），默认项 |
 | `[3] 配额与到期` | 剩余次数 / 到期日，可清理用完的账号 |
 | `[4] 积分与余额明细` | 可用/累计积分 + 钱包明细，能只查指定号、落 JSON / 报告 |
-| `[5] 录入账号` | 手工填 token → `accounts.json`（同 uid 只补空字段） |
-| `[6] 登录账号` | 手机号登录，token **自动写进 `accounts.json`**（同 uid 覆盖旧值） |
+| `[5] 录入账号` | 手工填 token → `accounts.json`（同 uid 只补空字段），**必须填可运行次数** |
+| `[6] 登录账号` | 手机号登录，token **自动写进 `accounts.json`**（同 uid 覆盖旧值）；新号必填次数，老号留空沿用原值 |
 | `[7] 删除账号` | 按序号删掉一个号（token 一起删，删前确认，旧文件留 `.bak`） |
 | `[8] 换账号源` | 多个文件用逗号分隔；换完一级菜单顶部显示的源同步更新 |
 

@@ -70,6 +70,7 @@ if _HERE not in sys.path:
 import ilife798_reports as reports  # noqa: E402
 from ilife798_pc import (  # noqa: E402
     CODE_OK,
+    CODE_POINTS_NOT_FOUND,
     CODE_RATE_LIMITED,
     FINANCE_KEYWORDS,
     MISSION_INTERVAL_MS,
@@ -535,6 +536,9 @@ class AccountRunner:
                     return None
                 except ApiError as exc:
                     last_error = exc
+                    if exc.code == CODE_POINTS_NOT_FOUND:
+                        # 该通道没有积分档案：换下一个 token；都换完再走任务列表兜底
+                        break
                     if exc.code != CODE_RATE_LIMITED:
                         return None
                     if attempt < self.points_query_attempts - 1:
@@ -542,6 +546,14 @@ class AccountRunner:
                 except Exception as exc:
                     last_error = exc
                     return None
+        # acc-score 全通道 code=1：改读 mission-lst 的 accScoreRsp，拿到同样的 validScore/totalScore
+        for token, is_app in pairs:
+            data = self.client.points_fallback(token, is_app)
+            if data:
+                data = dict(data)
+                data["channel"] = "app" if is_app else "mini"
+                self._log("积分档案缺失，取自任务列表兜底（%s）" % data["channel"])
+                return data
         if last_error is not None:
             self._log("积分查询失败：%s" % last_error)
         return None

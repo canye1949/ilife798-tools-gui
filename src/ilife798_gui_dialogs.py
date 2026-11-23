@@ -94,6 +94,22 @@ class LoginDialog(QDialog):
         phone_row.addWidget(self.phone_edit, 1)
         card.add_layout(phone_row)
 
+        quota_row = QHBoxLayout()
+        quota_row.setSpacing(8)
+        quota_row.addWidget(QLabel("可运行次数"))
+        self.runs_edit = QLineEdit("")
+        self.runs_edit.setPlaceholderText("必填，例如 5（每跑一轮扣 1，扣完删号）")
+        self.runs_edit.setMaxLength(6)
+        quota_row.addWidget(self.runs_edit, 1)
+        card.add_layout(quota_row)
+        self.runs_hint = QLabel("")
+        self.runs_hint.setObjectName("PageSub")
+        self.runs_hint.setWordWrap(True)
+        card.add(self.runs_hint)
+        # 提示与占位符跟着手机号走：已填的号先算一次，之后随输入变化刷新
+        self._refresh_runs_hint()
+        self.phone_edit.textChanged.connect(self._refresh_runs_hint)
+
         self.captcha_label = QLabel("点「换一张」拉取图形码")
         self.captcha_label.setAlignment(Qt.AlignCenter)
         self.captcha_label.setMinimumHeight(96)
@@ -144,6 +160,27 @@ class LoginDialog(QDialog):
         self.fetch_captcha()
 
     # ------------------------------------------------------------ 小工具
+
+    def _is_known_phone(self) -> bool:
+        """这个手机号在账号库里有没有（有 = 老号重登，配额可以留空沿用）。"""
+        phone = self.phone_edit.text().strip()
+        if not phone:
+            return False
+        try:
+            return quota.phone_known(self.target_path, phone)
+        except Exception:
+            return False
+
+    def _refresh_runs_hint(self, *_args) -> None:
+        """老号提示「留空=沿用原配额」，新号明确要求手填次数。"""
+        if not hasattr(self, "runs_hint") or not hasattr(self, "runs_edit"):
+            return
+        if self._is_known_phone():
+            self.runs_hint.setText("这个号已在账号库里：留空 = 沿用原配额；填数字 = 改成该次数")
+            self.runs_edit.setPlaceholderText("留空 = 沿用原配额（也可填 5 改成 5 轮）")
+        else:
+            self.runs_hint.setText("新号必须填可运行次数，不再默认不限")
+            self.runs_edit.setPlaceholderText("必填，例如 5（每跑一轮扣 1，扣完删号）")
 
     def set_status(self, text: str, tone: str = "dim") -> None:
         color = {"dim": PALETTE["fg_mute"], "ok": PALETTE["ok"],
@@ -256,6 +293,23 @@ class LoginDialog(QDialog):
         if not sms:
             self.set_status("先输入短信验证码", "err")
             return
+        raw_runs = self.runs_edit.text().strip()
+        known = self._is_known_phone()
+        if raw_runs:
+            ok_runs, runs, note = quota.parse_required_runs(raw_runs)
+            if not ok_runs:
+                self.set_status("配额：%s" % note, "err")
+                return
+        elif known:
+            runs = None            # 老号：沿用文件里原有的次数
+            note = "沿用原配额"
+        else:
+            self.set_status("新号必须填可运行次数（1 以上的整数）", "err")
+            self.runs_edit.setFocus()
+            return
+        self._planned_runs = runs
+        self._runs_require = not known
+        self.set_status("配额：%s，正在登录…" % note, "warn")
         self._busy(True, "正在登录…")
         worker = LoginWorker(phone, sms, self.is_mini, self)
         worker.sig_done.connect(self._on_login)
@@ -270,7 +324,14 @@ class LoginDialog(QDialog):
             return
         phone = self.phone_edit.text().strip()
         try:
-            info = save_login(phone, uid, token, self.is_mini, self.target_path)
+            info = save_login(phone, uid, token, self.is_mini, self.target_path,
+                              runs=getattr(self, "_planned_runs", None),
+                              require_runs=getattr(self, "_runs_require", True))
+        except store.QuotaRequired as exc:
+            self._busy(False)
+            self.set_status("新号没有配额，未写入：%s" % exc, "err")
+            self.runs_edit.setFocus()
+            return
         except Exception as exc:
             self._busy(False)
             self.set_status("登录成功但写盘失败：%s" % exc, "err")

@@ -76,6 +76,10 @@ def find_entry(entries: List[Dict[str, object]], uid: str) -> Optional[Dict[str,
     return None
 
 
+class QuotaRequired(ValueError):
+    """新增账号没给可运行次数 —— 以前这种情况会写出一条「次数不限」的号。"""
+
+
 def upsert_entry(
     entries: List[Dict[str, object]],
     name: str,
@@ -85,6 +89,7 @@ def upsert_entry(
     expires: str = "",
     runs: Optional[int] = None,
     overwrite: bool = False,
+    require_runs: bool = True,
 ) -> str:
     """同 uid 合并、新 uid 追加，返回 added / merged / updated。
 
@@ -93,6 +98,10 @@ def upsert_entry(
     留在文件里只会让跑批一直报会话过期。
 
     expires 非空时写入/刷到期日；runs 非 None 时写可运行次数；传空/None 不动已有值。
+
+    require_runs=True（默认）：**新增**条目必须带 runs，否则抛 QuotaRequired。
+    合并已有条目不受影响（老号重登不会因为没填次数就报错，也不会把原有次数抹掉）。
+    确实要建一条不限次数的号，调用方显式传 require_runs=False（对应 --allow-unlimited）。
     """
     uid = (uid or "").strip()
     app_token = (app_token or "").strip()
@@ -117,6 +126,11 @@ def upsert_entry(
         if runs is not None:
             existing[RUNS_FIELD] = runs
         return "updated" if (touched and overwrite) else "merged"
+
+    if require_runs and runs is None:
+        raise QuotaRequired(
+            "新账号必须给可运行次数（runs_left）：%s" % (name or uid)
+        )
 
     record: Dict[str, object] = {
         "name": name or uid,

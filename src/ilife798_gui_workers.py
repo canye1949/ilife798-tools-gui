@@ -334,8 +334,13 @@ class LoginWorker(QThread):
 
 
 def save_login(phone: str, uid: str, token: str, is_mini: bool, target: str,
-               name: str = "") -> Dict[str, object]:
-    """把登录结果写进账号库（同 uid 覆盖旧 token，写前留 .bak）。"""
+               name: str = "", runs: Optional[int] = None,
+               require_runs: bool = True) -> Dict[str, object]:
+    """把登录结果写进账号库（同 uid 覆盖旧 token，写前留 .bak）。
+
+    runs 是这个号的配额：新账号必须给（require_runs=True 时缺了会抛
+    store.QuotaRequired），老账号传 None 就保留文件里原有的次数。
+    """
     entries = store.read_entries(target)
     action = store.upsert_entry(
         entries,
@@ -343,7 +348,9 @@ def save_login(phone: str, uid: str, token: str, is_mini: bool, target: str,
         uid,
         "" if is_mini else token,
         token if is_mini else "",
+        runs=runs,
         overwrite=True,
+        require_runs=require_runs,
     )
     store.save_entries(target, entries)
     return {"action": action, "count": len(entries), "path": target}

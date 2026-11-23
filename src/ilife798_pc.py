@@ -86,6 +86,7 @@ MILLIS_THRESHOLD = 100_000_000_000
 FINANCE_KEYWORDS = ("免费权益", "借贷", "贷款")
 
 CODE_OK = 0
+CODE_POINTS_NOT_FOUND = 1   # acc-score：该 token 在服务端没有积分档案（号没开通过积分）
 CODE_RATE_LIMITED = -98
 CODE_SESSION_EXPIRED = -99
 
@@ -296,6 +297,34 @@ class Client:
         """向后兼容的点数查询：total 仍是 totalScore（到账核验算增量要用累计值）。"""
         raw = self.points_raw(token, is_app)
         return {"valid": raw["valid"], "total": raw["total"]}
+
+    def points_fallback(self, token, is_app):
+        """acc-score 报 code=1「用户不存在积分信息」时的兜底取值。
+
+        code=1 的含义是「这个 token 的 uid 在积分账本里没有档案」：Wallet 照样能查
+        （钱包和积分是两套账），acc-score 直接拒绝。但同一 uid 的
+        acc/score/mission-lst 响应里带着 accScoreRsp（正是 App 任务页顶部那两个数），
+        实测里面有 validScore / totalScore —— 换这个接口把数捞回来。
+
+        返回 {"valid","total","score","source":"mission-lst"}；兜不住就 None。
+        """
+        try:
+            body = self._body_json(
+                self._call("GET", "acc/score/mission-lst", self._score_headers(token, is_app)), token
+            )
+        except (ApiError, SessionExpired):
+            return None
+        except Exception:
+            return None
+        if body.get("code") != CODE_OK:
+            return None
+        data = body.get("data") or {}
+        acc = data.get("accScoreRsp") if isinstance(data.get("accScoreRsp"), dict) else {}
+        valid = _as_int(acc.get("validScore")) if acc.get("validScore") is not None else _as_int(data.get("validScore"))
+        total = _as_int(acc.get("totalScore")) if acc.get("totalScore") is not None else _as_int(data.get("totalScore"))
+        if valid is None and total is None:
+            return None
+        return {"valid": valid, "total": total, "score": _as_int(acc.get("score")), "source": "mission-lst"}
 
     def wallet_owner(self, token, all_wallets=True):
         """钱包总览：GET acc/wallet/owner?all=true（对齐 IlifeApi.getWalletOwner）。
@@ -789,15 +818,49 @@ def cmd_login(args):
         print("\n[错误] 读不了 %s：%s（token 未保存）" % (path, exc))
         return 1
     before = store.find_entry(entries, result["uid"])
-    action = store.upsert_entry(
-        entries,
-        args.name or args.phone,
-        result["uid"],
-        "" if args.mini else result["token"],
-        result["token"] if args.mini else "",
-        expires=getattr(args, "expires", "") or "",
-        overwrite=True,
+    # 配额：新账号必须显式给次数；老账号沿用原值（不重填、不覆盖）
+    runs = None
+    raw_runs = str(getattr(args, "runs", "") or "").strip()
+    allow_unlimited = bool(getattr(args, "allow_unlimited", False))
+    # uid 或手机号任一命中就算老号：老号重登不该被要求重填次数
+    known = before is not None or any(
+        str(item.get("phone") or "").strip() == str(args.phone).strip()
+        or str(item.get("name") or "").strip() == str(args.phone).strip()
+        for item in entries
     )
+    if raw_runs:
+        try:
+            runs = int(raw_runs)
+        except ValueError:
+            print("\n[错误] --runs 要填整数，例如 --runs 5（token 未保存）")
+            return 1
+        if runs <= 0:
+            print("\n[错误] --runs 要大于 0（1 以上；要建不限次数的号请加 --allow-unlimited）")
+            return 1
+        print("配额：可跑 %d 轮（每跑一次批量扣 1，扣完删除该账号）" % runs)
+    elif allow_unlimited:
+        print("配额：次数不限（--allow-unlimited 显式放行）")
+    elif known:
+        print("配额：沿用该账号原有的次数（老号重登不重填）")
+    else:
+        print("\n[错误] 新账号必须给 --runs N（或 --allow-unlimited）：uid=%s 不在 %s 里"
+              % (result["uid"], path))
+        return 1
+    try:
+        action = store.upsert_entry(
+            entries,
+            args.name or args.phone,
+            result["uid"],
+            "" if args.mini else result["token"],
+            result["token"] if args.mini else "",
+            expires=getattr(args, "expires", "") or "",
+            runs=runs,
+            overwrite=True,
+            require_runs=not allow_unlimited,
+        )
+    except store.QuotaRequired as exc:
+        print("\n[错误] 新账号必须给 --runs N：%s（token 未保存）" % exc)
+        return 1
     try:
         saved = store.save_entries(path, entries)
     except Exception as exc:
@@ -980,6 +1043,9 @@ def main(argv):
     s1.add_argument("--file", default="", help="登录成功后写入的账号文件，默认 C:/ilife798/accounts.json（账号库）")
     s1.add_argument("--name", default="", help="账号显示名，默认用手机号")
     s1.add_argument("--expires", default="", help="凭证到期日（2026-12-31 / +30d），到期自动删除")
+    s1.add_argument("--runs", default="", help="可运行次数（新账号必填，如 5），每跑一次批量扣 1")
+    s1.add_argument("--allow-unlimited", dest="allow_unlimited", action="store_true",
+                    help="显式写入「次数不限」（默认新账号必须给 --runs）")
     s1.add_argument("--no-save", action="store_true", help="只打印 token，不写文件")
     s1.set_defaults(func=cmd_login)
 

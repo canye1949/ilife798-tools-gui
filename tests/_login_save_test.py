@@ -65,6 +65,15 @@ pc.Client = FakeClient
 
 
 def do_login(*extra):
+    """默认带 --runs 5：新账号不给次数会被拒，这是 2026-11-23 起的行为。"""
+    argv = ["login", "--phone", "13800000001", "--graph-code", "AAAA",
+            "--captcha-key", "KEY1", "--sms-code", "111111",
+            "--runs", "5", "--file", TARGET]
+    return pc.main(argv + list(extra))
+
+
+def do_login_no_runs(*extra):
+    """故意不带 --runs：新账号必须被拒。"""
     argv = ["login", "--phone", "13800000001", "--graph-code", "AAAA",
             "--captcha-key", "KEY1", "--sms-code", "111111",
             "--file", TARGET]
@@ -88,6 +97,20 @@ check("app_token 已落盘", disk[0]["app_token"].startswith("APP-0001"), True)
 check("mini_token 为空", disk[0]["mini_token"], "")
 check("名字默认用手机号", disk[0]["name"], "13800000001")
 check("留了 .bak", os.path.exists(TARGET + ".bak"), False)   # 首次创建没有旧文件，不该有 bak
+check("配额按 --runs 落盘", disk[0].get("runs_left"), 5)
+
+# ---------------------------------------------------------------- 2b. 新号不给次数 → 拒写（不再是「默认不限」）
+reset()
+rc = do_login_no_runs()
+check("新号缺 --runs 退出码", rc, 1)
+check("新号缺 --runs 不写文件", os.path.exists(TARGET), False)
+
+# ---------------------------------------------------------------- 2c. --allow-unlimited 才允许不限
+reset()
+rc = do_login_no_runs("--allow-unlimited")
+check("--allow-unlimited 退出码", rc, 0)
+disk = on_disk()
+check("显式不限时不写 runs_left", "runs_left" in disk[0], False)
 
 # ---------------------------------------------------------------- 3. 同 uid 再登（App 换个 token）→ 覆盖旧值
 reset()
@@ -98,6 +121,7 @@ disk = on_disk()
 check("仍是 1 条（未重复追加）", len(disk), 1)
 check("旧 token 被覆盖", disk[0]["app_token"].startswith("APP-0001-222222"), True)
 check("覆盖后与旧值不同", disk[0]["app_token"] != first, True)
+check("老号重登保留原配额", disk[0].get("runs_left"), 5)
 check("覆盖时留了 .bak", os.path.exists(TARGET + ".bak"), True)
 with open(TARGET + ".bak", encoding="utf-8") as f:
     bak = json.load(f)
@@ -135,14 +159,28 @@ check("坏文件没被覆盖", open(TARGET, encoding="utf-8").read(), "{ this is
 
 # ---------------------------------------------------------------- 8. 存储层语义（menu 录制与 pc 登录共用）
 entries = []
-check("新增返回 added", store.upsert_entry(entries, "A", "u1", "TOK1", ""), "added")
+check("新增返回 added", store.upsert_entry(entries, "A", "u1", "TOK1", "", runs=5), "added")
+check("新增带上了配额", entries[0]["runs_left"], 5)
 check("同 uid 不重复追加", len(entries), 1)
 check("默认不覆盖", store.upsert_entry(entries, "A", "u1", "TOK2", ""), "merged")
 check("旧值保留", entries[0]["app_token"], "TOK1")
+check("合并不动机已有配额", entries[0]["runs_left"], 5)
 check("overwrite 覆盖", store.upsert_entry(entries, "A", "u1", "TOK3", "", overwrite=True), "updated")
 check("新值生效", entries[0]["app_token"], "TOK3")
 check("空值不覆盖", store.upsert_entry(entries, "A", "u1", "", "", overwrite=True) in ("merged", "updated"), True)
 check("空值后仍是 TOK3", entries[0]["app_token"], "TOK3")
+
+# ---------------------------------------------------------------- 9. 存储层：新增必须带配额
+fresh = []
+try:
+    store.upsert_entry(fresh, "B", "u2", "TOKX", "")
+    check("新增缺配额要抛 QuotaRequired", "no-raise", "QuotaRequired")
+except store.QuotaRequired:
+    check("新增缺配额要抛 QuotaRequired", "raised", "raised")
+check("抛错时没有写入条目", fresh, [])
+check("require_runs=False 可建不限号",
+      store.upsert_entry(fresh, "B", "u2", "TOKX", "", require_runs=False), "added")
+check("不限号没有 runs_left", "runs_left" in fresh[0], False)
 
 print("\n%s" % ("全部通过" if ok else "存在失败"))
 sys.exit(0 if ok else 1)

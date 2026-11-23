@@ -96,7 +96,8 @@ def fake_ask(prompt, default=""):
     return default
 
 
-fake_ask.seq = ["13800000001", "1", "", "AAAA", "123456", "y"]
+# 手机号 / 通道 / 新号必填次数 / 到期日 / 图形码 / 短信码
+fake_ask.seq = ["13800000001", "1", "5", "", "AAAA", "123456", "y"]
 launch.ask = fake_ask
 menu.ask = fake_ask
 
@@ -109,6 +110,7 @@ check("token 写进账号库", len(disk), 2)   # 原有 1 个老号 + 本次登�
 new_entry = [x for x in disk if x.get("uid") == UID][0]
 check("落盘的是 app_token", new_entry["app_token"].startswith("APP"), True)
 check("uid 正确", new_entry["uid"], UID)
+check("新号按答的 5 写入配额", new_entry.get("runs_left"), 5)
 
 
 # ---------------------------------------------------------------- 3. 登录后用源能读到
@@ -123,13 +125,15 @@ class FakeClient2(FakeClient):
 
 
 pc.Client = FakeClient2
-fake_ask.seq = ["13800000001", "1", "", "BBBB", "654321"]
+# 老号重登：次数一问回车 = 沿用原配额，再给到期日 / 图形码 / 短信码
+fake_ask.seq = ["13800000001", "1", "", "", "BBBB", "654321"]
 check("第二次登录成功", launch.do_login(), True)
 disk = json.load(open(ACCOUNT_FILE, encoding="utf-8"))
 check("按 uid 合并，没重复追加", len(disk), 2)
 check(".bak 有覆盖前版本", os.path.exists(ACCOUNT_FILE + ".bak"), True)
 reloaded = [x for x in disk if x.get("uid") == UID][0]
 check("新 token 生效", reloaded["app_token"].startswith("APP"), True)
+check("老号重登不动配额", reloaded.get("runs_left"), 5)
 
 # 失败时不返回 True（源没变就不用刷新）
 class FailClient(FakeClient):
@@ -138,7 +142,7 @@ class FailClient(FakeClient):
 
 
 pc.Client = FailClient
-fake_ask.seq = ["13800000001", "1", ""]
+fake_ask.seq = ["13800000001", "1", "", ""]
 check("登录失败返回 False", launch.do_login(), False)
 
 
