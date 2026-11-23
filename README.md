@@ -345,15 +345,33 @@ python src/ilife798_menu.py channel --uid 1573e2fceec06000 --clear mini --yes
 # 两条都删（这个号暂时停用；跑批会跳过无 token 的号）
 python src/ilife798_menu.py channel --uid 1573e2fceec06000 --clear both --yes
 
+# 手机号登录补通道（token 自动写进这条通道，另一条不动）
+python src/ilife798_menu.py channel --uid 1573e2fceec06000 --login mini
+python src/ilife798_menu.py channel --uid 1573e2fceec06000 --login both      # 两条各登一次
+
+# 账号里没存手机号时
+python src/ilife798_menu.py channel --uid 1573e2fceec06000 --login app --login-phone 13800000001
+
 # 先预览
 python src/ilife798_menu.py channel --name 13800000001 --clear app --dry-run
 ```
 
+`--login` 走的是和「登录账号」同一条链路：图形码 → 短信 → 短信码 → 换 token → 落盘。
+区别只有两点：**只写指定的那个通道字段**，以及登录完会核对返回的 uid 是否还是这条账号
+（对不上会提示，不会悄悄写成另一条）。
+
+| `--login` 相关参数 | 说明 |
+|---|---|
+| `--login app\|mini\|both` | 要登录哪条通道，可重复 |
+| `--login-phone 138...` | 登录手机号；不给就用账号里存的（都没有就交互问） |
+| `--login-name 名字` | 登录后写入的备注名，默认沿用原条目 |
+| `--captcha-key` / `--graph-code` / `--sms-code` | 和 `login` 子命令同名同义，脚本里可预先给 |
+
 | 入口 | 位置 | 能做什么 |
 |---|---|---|
 | 命令行 | `ilife798_menu.py channel` | `--list` / `--set 通道=TOKEN` / `--clear 通道` / `--dry-run` |
-| 启动器 | `[3] 账号管理 → [7] 通道管理` | 选号 → 补 App / 补小程序 / 删 App / 删小程序 / 两条都删 |
-| GUI | 账号页「改通道」 | 两条通道各一个输入框，点「删除这条」清掉该通道，保存时一起落盘 |
+| 启动器 | `[3] 账号管理 → [7] 通道管理` | 选号 → 补 App / 补小程序 / **手机号登录 App** / **手机号登录小程序** / 删 App / 删小程序 / 两条都删 |
+| GUI | 账号页「改通道」 | 两条通道各一个输入框 + 每行一个「手机号登录」按钮，点「删除这条」清掉该通道，保存时一起落盘 |
 
 通道名可以写 `app` / `mini` / `1,1` / `1,5` / `小程序` / `both`，大小写不敏感。
 删除只清那一个字段，配额（`runs_left` / `expires_at`）、备注、手机号都不动；写前照例留 `.bak`。

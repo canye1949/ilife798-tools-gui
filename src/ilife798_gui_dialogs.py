@@ -41,9 +41,13 @@ class LoginDialog(QDialog):
     )
 
     def __init__(self, target_path: str, is_mini: bool = False, phone: str = "",
-                 allow_channel: bool = True, parent: Optional[QWidget] = None) -> None:
+                 allow_channel: bool = True, parent: Optional[QWidget] = None,
+                 persist: bool = True) -> None:
         super().__init__(parent)
         self.target_path = target_path
+        # persist=False：只登录拿 token，不写账号库 —— 通道管理窗用它来「登录补齐这条通道」，
+        # 落盘统一由 ChannelDialog 的 set_channel 做，避免两个入口各写一遍。
+        self.persist = persist
         self.is_mini = is_mini
         self.payload: Dict[str, object] = {}
         self._captcha_key = ""
@@ -323,6 +327,14 @@ class LoginDialog(QDialog):
             self.set_status("登录失败：%s" % (error or "空 token"), "err")
             return
         phone = self.phone_edit.text().strip()
+        if not getattr(self, "persist", True):
+            # 只取 token：调用方（通道管理）自己写通道字段，账号库这里一个字都不动
+            result = {"uid": uid, "token": token, "phone": phone, "is_mini": self.is_mini,
+                      "action": "login-only", "count": 0}
+            self._results.append(result)
+            self.payload = result
+            self.accept()
+            return
         try:
             info = save_login(phone, uid, token, self.is_mini, self.target_path,
                               runs=getattr(self, "_planned_runs", None),
@@ -495,6 +507,9 @@ class ChannelDialog(QDialog):
             edit = QLineEdit(str(entry.get(field) or ""))
             edit.setPlaceholderText("未配置（留空）")
             row.addWidget(edit, 1)
+            signin = ghost_button("手机号登录")
+            signin.clicked.connect(lambda _c=False, k=key: self.login_channel(k))
+            row.addWidget(signin)
             drop = ghost_button("删除这条")
             drop.clicked.connect(lambda _c=False, k=key: self.mark_clear(k))
             row.addWidget(drop)
@@ -516,6 +531,24 @@ class ChannelDialog(QDialog):
         ok.clicked.connect(self.submit)
         buttons.addWidget(ok)
         root.addLayout(buttons)
+
+    def login_channel(self, channel: str) -> None:
+        """用手机号登录这条通道：成功后只把 token 填进输入框，点保存才落盘。"""
+        phone = str(self.entry.get("phone") or "")
+        dialog = LoginDialog(self.path, is_mini=(channel == "mini"), phone=phone,
+                             allow_channel=False, parent=self, persist=False)
+        if not dialog.exec():
+            return
+        payload = dict(dialog.payload or {})
+        token = str(payload.get("token") or "")
+        if not token:
+            self.set_status("登录没有拿到 token", "err")
+            return
+        self.edits[channel].setText(token)
+        self.marked[channel] = False
+        note = "" if str(payload.get("uid") or "") == str(self.entry.get("uid") or "")             else "（注意：登录返回的 uid 与这条不一致）"
+        self.set_status("%s 已登录并填入新 token%s，点「保存通道」写入"
+                        % (store.channel_label(channel), note), "ok")
 
     def mark_clear(self, channel: str) -> None:
         """把某条通道标记为「删除」：输入框清空，等保存时一起落盘。"""

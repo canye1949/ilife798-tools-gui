@@ -713,8 +713,10 @@ def do_channel(source: str) -> None:
         store.mask_token(str(entry.get("app_token") or "")) or "空",
         store.mask_token(str(entry.get("mini_token") or "")) or "空"))
     print()
-    print(" %s  补 App 通道 token       %s" % (c("[a]", "36"), c("app_token（1,1）", "90")))
-    print(" %s  补小程序通道 token     %s" % (c("[m]", "36"), c("mini_token（1,5）", "90")))
+    print(" %s  补 App 通道 token       %s" % (c("[a]", "36"), c("app_token（1,1），手工粘贴", "90")))
+    print(" %s  补小程序通道 token     %s" % (c("[m]", "36"), c("mini_token（1,5），手工粘贴", "90")))
+    print(" %s  手机号登录 App 通道    %s" % (c("[la]", "32"), c("走图形码 + 短信，token 自动填进 app_token", "90")))
+    print(" %s  手机号登录小程序通道  %s" % (c("[lm]", "32"), c("走图形码 + 短信，token 自动填进 mini_token", "90")))
     print(" %s  删 App 通道            %s" % (c("[A]", "31"), c("只清 app_token，小程序留着", "90")))
     print(" %s  删小程序通道           %s" % (c("[M]", "31"), c("只清 mini_token，App 留着", "90")))
     print(" %s  两条都删               %s" % (c("[x]", "31"), c("这个号没有可用凭证，跑批会跳过", "90")))
@@ -723,6 +725,15 @@ def do_channel(source: str) -> None:
 
     adds: Dict[str, str] = {}
     clears: List[str] = []
+    if action in ("la", "lm", "l", "login"):
+        if action == "l" or action == "login":
+            which = ask("登哪个通道 1=App  2=小程序  3=两个都登", "3").strip()
+            channels = ["app", "mini"] if which in ("3", "both", "两个都登", "两个") else \
+                       (["mini"] if which == "2" else ["app"])
+        else:
+            channels = ["app"] if action == "la" else ["mini"]
+        _login_channels(target, entry, channels)
+        return
     if action == "a":
         token = ask("app_token（粘贴整串，回车=取消）", "").strip()
         if not token:
@@ -766,6 +777,50 @@ def do_channel(source: str) -> None:
     print(c("已写入 %s（旧文件留了 .bak）" % target, "32"))
     if not (store.channel_token(entry, "app") or store.channel_token(entry, "mini")):
         print(c("注意：这个号现在没有任何通道，跑批会直接跳过它", "33"))
+
+
+def _login_channels(target: str, entry: Dict[str, object], channels: List[str]) -> None:
+    """给某条账号的手机号登录指定通道：每个通道一条短信，token 只写对应字段。"""
+    import ilife798_menu as menu
+    import ilife798_pc as pc
+    import ilife798_store as store
+
+    uid = str(entry.get("uid") or "").strip()
+    phone = str(entry.get("phone") or "").strip()
+    if not phone and str(entry.get("name") or "").strip().isdigit():
+        phone = str(entry.get("name")).strip()
+    if not phone:
+        phone = ask("这条账号没存手机号，登录手机号是", "").strip()
+    if not phone:
+        print(c("没有手机号，未登录。", "31"))
+        return
+    gateway, app_salt, mini_salt = _secrets()
+    client = pc.Client(gateway, app_salt, mini_salt)
+    print()
+    print(c("手机号 %s；每个通道各要一条短信，token 只写对应通道" % phone, "90"))
+    succeeded = 0
+    for index, channel in enumerate(channels, start=1):
+        is_mini = channel == "mini"
+        label = store.channel_label(channel)
+        print()
+        print(bold("--- 第 %d/%d 轮：%s ---" % (index, len(channels), label)))
+        ok, detail = menu.login_channel(
+            client, phone, is_mini, label, target, str(entry.get("name") or ""),
+            interactive=True,
+        )
+        print("  %s  %s" % (c("成功", "32") if ok else c("失败", "33"), detail))
+        if not ok:
+            continue
+        succeeded += 1
+    try:
+        after = {str(item.get("uid") or ""): item for item in store.read_entries(target)}.get(uid)
+    except Exception:
+        after = None
+    if after is not None:
+        print()
+        print("这条账号现在的通道：%s" % c(store.channel_summary(after), "32"))
+    if not succeeded:
+        print(c("所有通道都登录失败，检查图形码 / 短信码", "33"))
 
 
 def do_accounts(source: str) -> None:

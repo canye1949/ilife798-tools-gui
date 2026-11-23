@@ -195,6 +195,117 @@ check("启动器删 App 通道", disk()[0].get("app_token", ""), "")
 check("小程序通道留着", disk()[0]["mini_token"], "M10")
 
 print()
+print("== 手机号登录补通道（menu channel --login）==")
+reset([{"name": "甲2", "phone": "13800000002", "uid": "u20", "app_token": "OLD-A", "runs_left": 4}])
+
+calls = []
+
+
+def fake_login_channel(client, phone, is_mini, label, target_path, name="", key="",
+                       graph="", sms="", png_path="", interactive=True, expires="",
+                       runs=None, require_runs=None):
+    """替掉真登录：按通道写一条假 token，记录调用。"""
+    calls.append((phone, "mini" if is_mini else "app", name))
+    entries = store.read_entries(target_path)
+    hit = store.find_entry(entries, "u20")
+    hit["mini_token" if is_mini else "app_token"] = "LOGIN-%s" % ("MINI" if is_mini else "APP")
+    store.save_entries(target_path, entries)
+    return True, "uid=u20 token=LOGIN"
+
+
+real_login_channel = menu.login_channel
+menu.login_channel = fake_login_channel
+try:
+    rc = menu.main(["channel", "--file", TARGET, "--uid", "u20", "--login", "mini", "--no-color"])
+    check("--login mini 退出码", rc, 0)
+    row = disk()[0]
+    check("登录写进 mini_token", row["mini_token"], "LOGIN-MINI")
+    check("app_token 没被动", row["app_token"], "OLD-A")
+    check("配额没被动", row["runs_left"], 4)
+    check("用的账号里存的手机号", calls[-1][0], "13800000002")
+
+    calls.clear()
+    rc = menu.main(["channel", "--file", TARGET, "--uid", "u20", "--login", "both", "--no-color"])
+    check("--login both 退出码", rc, 0)
+    check("两条通道各登一次", [c[1] for c in calls], ["app", "mini"])
+
+    calls.clear()
+    rc = menu.main(["channel", "--file", TARGET, "--phone", "13800000002",
+                    "--login", "app", "--login-phone", "13900000009", "--no-color"])
+    check("按手机号定位 + 指定登录手机号", (rc, calls[-1][0]), (0, "13900000009"))
+
+    calls.clear()
+    rc = menu.main(["channel", "--file", TARGET, "--uid", "u20", "--login", "bad", "--no-color"])
+    check("--login 非法通道退出码 1", rc, 1)
+    check("非法通道不发起登录", calls, [])
+
+    rc = menu.main(["channel", "--file", TARGET, "--uid", "nobody", "--login", "app", "--no-color"])
+    check("--login 匹配不到退出码 1", rc, 1)
+finally:
+    menu.login_channel = real_login_channel
+
+print()
+print("== 启动器手机号登录补通道 ==")
+reset([{"name": "乙2", "phone": "13800000003", "uid": "u21", "app_token": "OLD-A2"}])
+
+lc_calls = []
+
+
+def fake_login_channel2(client, phone, is_mini, label, target_path, name="", key="",
+                        graph="", sms="", png_path="", interactive=True, expires="",
+                        runs=None, require_runs=None):
+    lc_calls.append((phone, "mini" if is_mini else "app"))
+    entries = store.read_entries(target_path)
+    hit = store.find_entry(entries, "u21")
+    hit["mini_token" if is_mini else "app_token"] = "LOGIN2"
+    store.save_entries(target_path, entries)
+    return True, "uid=u21 token=LOGIN2"
+
+
+class _Client:
+    def __init__(self, *a, **kw):
+        pass
+
+
+menu.login_channel = fake_login_channel2
+import ilife798_pc as _pc
+
+_real_client = _pc.Client
+_pc.Client = _Client
+answers = iter(["1", "lm"])
+launch.ask = lambda prompt, default="": next(answers, "")
+launch.print = lambda *a, **k: None
+try:
+    launch.do_channel("")
+finally:
+    launch.print = real_print
+check("[lm] 登录小程序通道", lc_calls[-1][1], "mini")
+check("token 写进 mini_token", disk()[0]["mini_token"], "LOGIN2")
+check("app_token 没动", disk()[0]["app_token"], "OLD-A2")
+
+lc_calls.clear()
+answers = iter(["1", "la"])
+launch.ask = lambda prompt, default="": next(answers, "")
+launch.print = lambda *a, **k: None
+try:
+    launch.do_channel("")
+finally:
+    launch.print = real_print
+check("[la] 登录 App 通道", lc_calls[-1][1], "app")
+
+lc_calls.clear()
+answers = iter(["1", "l", "3"])
+launch.ask = lambda prompt, default="": next(answers, "")
+launch.print = lambda *a, **k: None
+try:
+    launch.do_channel("")
+finally:
+    launch.print = real_print
+check("[l] 两个都登 = app 再 mini", [c[1] for c in lc_calls], ["app", "mini"])
+_pc.Client = _real_client
+menu.login_channel = real_login_channel
+
+print()
 print("== GUI 通道窗 ==")
 try:
     import PySide6  # noqa: F401
@@ -218,7 +329,31 @@ try:
     check("对话框 accepted", int(dlg.result()), 1)
 
     entry = json.load(open(TARGET, encoding="utf-8"))[0]
-    dlg2 = dialogs.ChannelDialog(TARGET, entry)
+    # 「手机号登录」按钮：只填 token，不直接落盘
+    class _StubLogin:
+        def __init__(self, *a, **kw):
+            self.payload = {"uid": "u11", "token": "TOKEN-FROM-LOGIN", "is_mini": False}
+            self.persist = kw.get("persist", True)
+
+        def exec(self):
+            return 1
+
+    real_login = dialogs.LoginDialog
+    dialogs.LoginDialog = _StubLogin
+    try:
+        dlg3 = dialogs.ChannelDialog(TARGET, json.load(open(TARGET, encoding="utf-8"))[0])
+        dlg3.login_channel("app")
+        check("登录后 token 填进输入框", dlg3.edits["app"].text(), "TOKEN-FROM-LOGIN")
+        check("登录后还没落盘（文件里仍是旧值）",
+              json.load(open(TARGET, encoding="utf-8"))[0].get("app_token", ""), "A11")
+        dlg3.submit()
+        check("保存后才写进 app_token",
+              json.load(open(TARGET, encoding="utf-8"))[0]["app_token"], "TOKEN-FROM-LOGIN")
+        dlg3.close()
+    finally:
+        dialogs.LoginDialog = real_login
+
+    dlg2 = dialogs.ChannelDialog(TARGET, json.load(open(TARGET, encoding="utf-8"))[0])
     dlg2.mark_clear("app")
     check("标记清空后输入框为空", dlg2.edits["app"].text(), "")
     dlg2.submit()

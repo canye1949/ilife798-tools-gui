@@ -996,9 +996,11 @@ def cmd_delete(argv: List[str]) -> int:
 def cmd_channel(argv: List[str]) -> int:
     """按通道补 token / 删通道：只动指定的那一条，另一条通道保持原样。
 
-    三种用法：
-        channel --uid X --set app=TOKEN          只补 App 通道
+    用法：
+        channel --uid X --set app=TOKEN          只补 App 通道（手工粘 token）
         channel --uid X --set mini=TOKEN --set app=TOKEN
+        channel --uid X --login mini             手机号登录小程序通道，token 自动写进这条
+        channel --uid X --login both             两条通道各登一次（各一条短信）
         channel --uid X --clear mini             只删小程序通道（App 通道留着）
         channel --uid X --clear both             两条都清（跑批会跳过这个号）
         channel --list                           看每个号现在有哪几条通道
@@ -1018,6 +1020,15 @@ def cmd_channel(argv: List[str]) -> int:
                         help="补通道：app=TOKEN / mini=TOKEN，可重复给多次")
     parser.add_argument("--clear", action="append", default=[], metavar="通道",
                         help="删通道：app / mini / both，可重复")
+    parser.add_argument("--login", action="append", default=[], metavar="通道",
+                        help="手机号登录补通道：app / mini / both，可重复；token 自动写进这条通道")
+    parser.add_argument("--login-phone", dest="login_phone", default="",
+                        help="登录用手机号，默认取账号里存的那个（没有就必须给）")
+    parser.add_argument("--login-name", dest="login_name", default="",
+                        help="登录后写入的备注名，默认沿用原条目")
+    parser.add_argument("--captcha-key", default="", help="图形码 key（不给则自动拉图）")
+    parser.add_argument("--graph-code", default="", help="图形验证码字符")
+    parser.add_argument("--sms-code", default="", help="短信验证码（交互终端可现场输）")
     parser.add_argument("--list", action="store_true", help="只列每个号的通道，不改文件")
     parser.add_argument("--yes", action="store_true", help="删除通道时不确认（脚本用）")
     parser.add_argument("--dry-run", action="store_true", help="只预览，不写文件")
@@ -1061,6 +1072,9 @@ def cmd_channel(argv: List[str]) -> int:
     if not key:
         print(c("要给 --uid / --name / --phone 里的一个（或者用 --list 只看不改）", "31"))
         return 1
+
+    if args.login:
+        return channel_login(path, key, args)
 
     adds: Dict[str, str] = {}
     for item in args.sets:
@@ -1117,6 +1131,87 @@ def cmd_channel(argv: List[str]) -> int:
                for e in store.read_entries(path)):
         print(c("注意：现在没有任何账号带 token，跑批会直接跳过它们", "33"))
     print("已写入 %s（旧文件留了 .bak）" % c(path, "36"))
+    return 0
+
+
+def channel_login(path: str, key: str, args) -> int:
+    """手机号登录某个通道：拿到的 token 只写该通道，另一条通道完全不动。
+
+    和 login 子命令共用 login_channel（图形码 → 短信 → 短信码 → 换 token → 落盘），
+    区别是这里会先按 --uid/--name/--phone 定位到那一条账号，登录完再核对 uid 是否一致。
+    """
+    import ilife798_pc as pc
+
+    targets: List[str] = []
+    for name in args.login:
+        channel = store.normalize_channel(name)
+        if channel is None:
+            print(c("--login 的通道只认 app / mini / both（收到 %r）" % name, "31"))
+            return 1
+        if channel == "both":
+            targets.extend(key_ for key_ in ("app", "mini"))
+        else:
+            targets.append(channel)
+    targets = list(dict.fromkeys(targets))
+
+    try:
+        entries = store.read_entries(path)
+    except Exception as exc:
+        print(c("读不了 %s：%s" % (path, exc), "31"))
+        return 1
+    indexes = store.match_entries(entries, key)
+    if not indexes:
+        print(c("没有匹配到账号：%s（文件 %s 未改动）" % (key, path), "33"))
+        return 1
+    entry = entries[indexes[0]]
+    uid = str(entry.get("uid") or "").strip()
+    if not uid:
+        print(c("这条没有 uid，登录会落成新条目，先去文件里补上 uid", "31"))
+        return 1
+    name = args.login_name or str(entry.get("name") or "")
+    phone = (args.login_phone or str(entry.get("phone") or "")).strip()
+    interactive = sys.stdin.isatty()
+    if not phone:
+        if not interactive:
+            print(c("这个号没有存手机号，请给 --login-phone 138xxxxxxxx", "31"))
+            return 1
+        phone = ask("登录手机号（这条没存，必须填）", "").strip()
+        if not phone:
+            print(c("没有手机号，未登录。", "31"))
+            return 1
+
+    print(bold("=== 手机号登录补通道 ===") + c("  账号 %s / uid=%s" % (store.label_of(entry), uid), "90"))
+    print(c("要登录：%s；每个通道各一条短信，token 只写对应通道，另一条不动" % (
+        "、".join(store.channel_label(t) for t in targets)), "90"))
+    gateway, app_salt, mini_salt = _secrets()
+    client = pc.Client(gateway, app_salt, mini_salt)
+    results = []
+    for index, target in enumerate(targets, start=1):
+        is_mini = target == "mini"
+        label = store.channel_label(target)
+        print()
+        print(bold("--- 第 %d/%d 轮：%s ---" % (index, len(targets), label)))
+        ok, detail = login_channel(
+            client, phone, is_mini, label, path, name,
+            key=args.captcha_key if index == 1 else "",
+            graph=args.graph_code if index == 1 else "",
+            sms=args.sms_code if index == 1 else "",
+            interactive=interactive,
+        )
+        print("  %s  %s" % (c("成功", "32") if ok else c("失败", "33"), detail))
+        results.append((label, ok, detail))
+
+    after = {str(item.get("uid") or ""): item for item in store.read_entries(path)}
+    hit = after.get(uid)
+    if hit is None:
+        print(c("注意：登录写进来的是别的 uid，没能合并到这条账号上", "33"))
+    else:
+        got = [store.channel_label(t) for t in targets if store.channel_token(hit, t)]
+        print()
+        print("现在这条账号的通道：%s（%s）" % (store.channel_summary(hit), "、".join(got) or "无"))
+    if not any(item[1] for item in results):
+        print(c("所有通道都登录失败，检查图形码 / 短信码", "33"))
+        return 1
     return 0
 
 
