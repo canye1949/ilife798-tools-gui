@@ -452,3 +452,116 @@ class QuotaDialog(QDialog):
         self.result_expires = expires
         self.cleared = clear
         self.accept()
+
+
+class ChannelDialog(QDialog):
+    """改一个账号的通道：App 1,1 与 小程序 1,5 各自一份 token。
+
+    两条通道独立：可以只补一条、只删一条，另一条完全不动。
+    删除在保存时才落盘 —— 点「删除这条」只是把输入框清空并标记，点「取消」全家不变。
+    """
+
+    def __init__(self, path: str, entry: Dict[str, object], parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.path = path
+        self.entry = entry
+        self.setWindowTitle("通道管理")
+        self.setMinimumWidth(520)
+        self.setModal(True)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 18, 18, 18)
+        root.setSpacing(12)
+
+        title = QLabel(store.label_of(entry))
+        title.setObjectName("PageTitle")
+        root.addWidget(title)
+        sub = QLabel("当前通道：%s" % store.channel_summary(entry))
+        sub.setObjectName("PageSub")
+        root.addWidget(sub)
+
+        card = Card(hint="两条通道各一个 token：留空 = 这条不通；点「删除这条」清掉该通道，另一条不受影响")
+        root.addWidget(card, 1)
+
+        self.edits: Dict[str, QLineEdit] = {}
+        self.originals: Dict[str, str] = {}
+        self.marked: Dict[str, bool] = {}
+        for key, field, label in store.CHANNEL_FIELDS:
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            name = QLabel(label)
+            name.setMinimumWidth(96)
+            row.addWidget(name)
+            edit = QLineEdit(str(entry.get(field) or ""))
+            edit.setPlaceholderText("未配置（留空）")
+            row.addWidget(edit, 1)
+            drop = ghost_button("删除这条")
+            drop.clicked.connect(lambda _c=False, k=key: self.mark_clear(k))
+            row.addWidget(drop)
+            card.add_layout(row)
+            self.edits[key] = edit
+            self.originals[key] = str(entry.get(field) or "").strip()
+            self.marked[key] = False
+
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        card.add(self.status)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = ghost_button("取消")
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        ok = primary_button("保存通道")
+        ok.clicked.connect(self.submit)
+        buttons.addWidget(ok)
+        root.addLayout(buttons)
+
+    def mark_clear(self, channel: str) -> None:
+        """把某条通道标记为「删除」：输入框清空，等保存时一起落盘。"""
+        self.edits[channel].clear()
+        self.marked[channel] = True
+        self.set_status("%s 将在保存后清空" % store.channel_label(channel), "warn")
+
+    def set_status(self, text: str, tone: str = "dim") -> None:
+        color = {"dim": PALETTE["fg_mute"], "ok": PALETTE["ok"],
+                 "warn": PALETTE["warn"], "err": PALETTE["err"]}.get(tone, PALETTE["fg_mute"])
+        self.status.setStyleSheet("color: %s;" % color)
+        self.status.setText(text)
+
+    def _plan(self) -> tuple:
+        """算出 (add, clear)：只把真正变了的写进去。"""
+        add: Dict[str, str] = {}
+        clear: list = []
+        for key, _field, _label in store.CHANNEL_FIELDS:
+            new = self.edits[key].text().strip()
+            old = self.originals[key]
+            if new and new != old:
+                add[key] = new
+            elif not new and old:
+                clear.append(key)
+        return add, clear
+
+    def submit(self) -> None:
+        add, clear = self._plan()
+        if not add and not clear:
+            self.set_status("通道没有变化", "dim")
+            self.reject()
+            return
+        uid = str(self.entry.get("uid") or "")
+        try:
+            preview = store.set_channel(self.path, uid, add=add, clear=clear, dry_run=True)
+        except Exception as exc:
+            self.set_status("预览失败：%s" % exc, "err")
+            return
+        if not preview.get("changed"):
+            self.set_status("没找到这个账号，文件未改动", "err")
+            return
+        try:
+            store.set_channel(self.path, uid, add=add, clear=clear)
+        except Exception as exc:
+            self.set_status("写入失败：%s" % exc, "err")
+            return
+        self.result_added = add
+        self.result_cleared = clear
+        self.accept()

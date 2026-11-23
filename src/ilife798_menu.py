@@ -990,6 +990,136 @@ def cmd_delete(argv: List[str]) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- channel 子命令（补充 / 删除通道）
+
+
+def cmd_channel(argv: List[str]) -> int:
+    """按通道补 token / 删通道：只动指定的那一条，另一条通道保持原样。
+
+    三种用法：
+        channel --uid X --set app=TOKEN          只补 App 通道
+        channel --uid X --set mini=TOKEN --set app=TOKEN
+        channel --uid X --clear mini             只删小程序通道（App 通道留着）
+        channel --uid X --clear both             两条都清（跑批会跳过这个号）
+        channel --list                           看每个号现在有哪几条通道
+    """
+    global ANSI
+
+    parser = argparse.ArgumentParser(
+        prog="ilife798_menu.py channel",
+        description="补充或删除账号的通道（app / mini），其余字段不动",
+    )
+    parser.add_argument("--file", default=None,
+                        help="账号文件，默认 %s（账号库本身）" % store.DEFAULT_ACCOUNT_FILE)
+    parser.add_argument("--uid", default="", help="按 uid 改")
+    parser.add_argument("--name", default="", help="按显示名改（支持包含匹配）")
+    parser.add_argument("--phone", default="", help="按手机号改（支持包含匹配）")
+    parser.add_argument("--set", dest="sets", action="append", default=[], metavar="通道=TOKEN",
+                        help="补通道：app=TOKEN / mini=TOKEN，可重复给多次")
+    parser.add_argument("--clear", action="append", default=[], metavar="通道",
+                        help="删通道：app / mini / both，可重复")
+    parser.add_argument("--list", action="store_true", help="只列每个号的通道，不改文件")
+    parser.add_argument("--yes", action="store_true", help="删除通道时不确认（脚本用）")
+    parser.add_argument("--dry-run", action="store_true", help="只预览，不写文件")
+    parser.add_argument("--no-color", action="store_true")
+    args = parser.parse_args(argv)
+
+    ANSI = (not args.no_color) and enable_ansi()
+    path = normalize_path(args.file or store.DEFAULT_ACCOUNT_FILE)
+    if not os.path.exists(path):
+        print(c("账号文件不存在：%s" % path, "31"))
+        return 1
+
+    if args.list:
+        try:
+            entries = store.read_entries(path)
+        except Exception as exc:
+            print(c("读不了 %s：%s" % (path, exc), "31"))
+            return 1
+        print(bold("=== 通道清单 ===") + c("  %s" % path, "90"))
+        rule("=")
+        print(" %2s %-16s %-12s %-10s %-12s %s" % ("#", "账号", "uid", "通道", "App", "小程序"))
+        for index, entry in enumerate(entries, start=1):
+            uid = str(entry.get("uid") or "")
+            print(" %2d %-16s %-12s %-10s %-12s %s" % (
+                index, store.label_of(entry)[:16],
+                (uid[:10] + "…") if len(uid) > 10 else (uid or "-"),
+                store.channel_summary(entry),
+                store.mask_token(str(entry.get("app_token") or "")) or "-",
+                store.mask_token(str(entry.get("mini_token") or "")) or "-",
+            ))
+        rule("=")
+        dual = sum(1 for e in entries if store.channel_token(e, "app") and store.channel_token(e, "mini"))
+        only_app = sum(1 for e in entries if store.channel_token(e, "app") and not store.channel_token(e, "mini"))
+        only_mini = sum(1 for e in entries if store.channel_token(e, "mini") and not store.channel_token(e, "app"))
+        none = sum(1 for e in entries if not store.channel_token(e, "app") and not store.channel_token(e, "mini"))
+        print("共 %d 条：双通道 %d · 仅 App %d · 仅小程序 %d · 无通道 %d" % (
+            len(entries), dual, only_app, only_mini, none))
+        return 0
+
+    key = (args.uid or args.name or args.phone or "").strip()
+    if not key:
+        print(c("要给 --uid / --name / --phone 里的一个（或者用 --list 只看不改）", "31"))
+        return 1
+
+    adds: Dict[str, str] = {}
+    for item in args.sets:
+        name, sep, token = str(item).partition("=")
+        if not sep or not token.strip():
+            print(c("--set 要写成 app=TOKEN 或 mini=TOKEN（收到 %r）" % item, "31"))
+            return 1
+        channel = store.normalize_channel(name)
+        if channel not in ("app", "mini"):
+            print(c("--set 的通道只认 app / mini（收到 %r）" % name, "31"))
+            return 1
+        adds[channel] = token.strip()
+    clears = [str(item).strip() for item in args.clear if str(item).strip()]
+    if not adds and not clears:
+        print(c("没有要改的东西：用 --set 通道=TOKEN 补，或 --clear 通道 删", "31"))
+        return 1
+
+    try:
+        preview = store.set_channel(path, key, add=adds, clear=clears, dry_run=True)
+    except ValueError as exc:
+        print(c(str(exc), "31"))
+        return 1
+    if not preview["changed"]:
+        print(c("没有匹配到账号：%s（文件 %s 未改动）" % (key, path), "33"))
+        return 1
+
+    print(bold("=== 通道调整 ===") + c("  文件 %s" % path, "90"))
+    rule("=")
+    for name, before, after in zip(preview["matched"], preview["before"], preview["after"]):
+        print("  %-16s %s → %s" % (name, before, c(after, "32")))
+    for name, label in preview["added"]:
+        print("  %s %s 写入新 token" % (c("+", "32"), label) + c("（%s）" % name, "90"))
+    for name, label in preview["cleared"]:
+        print("  %s %s 通道已删除" % (c("-", "31"), label) + c("（%s）" % name, "90"))
+    rule("=")
+
+    if args.dry_run:
+        print(c("[dry-run] 未写入 %s" % path, "33"))
+        return 0
+    if clears and not args.yes:
+        if not sys.stdin.isatty():
+            print(c("非交互环境删通道请加 --yes 确认", "31"))
+            return 1
+        if input("确认删除上面这些通道？y/n [n]> ").strip().lower() not in ("y", "yes", "是"):
+            print(c("已取消，文件未改动。", "90"))
+            return 0
+
+    try:
+        result = store.set_channel(path, key, add=adds, clear=clears)
+    except ValueError as exc:
+        print(c(str(exc), "31"))
+        return 1
+    if not any(store.channel_token(e, "app") or store.channel_token(e, "mini")
+               for e in store.read_entries(path)):
+        print(c("注意：现在没有任何账号带 token，跑批会直接跳过它们", "33"))
+    print("已写入 %s（旧文件留了 .bak）" % c(path, "36"))
+    return 0
+
+
 # ---------------------------------------------------------------- login 子命令（登录即落盘）
 
 
@@ -1283,6 +1413,8 @@ def main(argv: List[str]) -> int:
         return cmd_map_expiry(argv[1:])
     if argv and argv[0] in ("delete", "remove", "rm"):
         return cmd_delete(argv[1:])
+    if argv and argv[0] in ("channel", "chan", "channels"):
+        return cmd_channel(argv[1:])
 
     parser = argparse.ArgumentParser(description="ILife798 批量任务控制台（交互式）")
     parser.add_argument("--import-backup", help="App 导出的备份 JSON（也接受账号数组，自动识别）")

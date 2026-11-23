@@ -384,7 +384,7 @@ def do_account_menu(source: str) -> str:
     """账号管理（二级菜单）：看数据 + 改账号，全部收在这一层。
 
     查看类              清单 / 清单+余额 / 配额与到期 / 积分与余额明细
-    维护类              录入账号 / 登录账号 / 删除账号 / 换账号源
+    维护类              录入账号 / 登录账号 / 通道管理 / 删除账号 / 换账号源
 
     一级菜单只留「账号管理」一个入口 —— 这些都动的是同一批账号，没必要在首页各占一行。
     返回（可能被换掉的）账号源：换源和登录都会改它，调用方要接住，否则回一级菜单还是旧源。
@@ -397,7 +397,7 @@ def do_account_menu(source: str) -> str:
         clear()
         print(bold("=== 账号管理 ==="))
         rule("=")
-        print("账号源: %s" % (c(source, "36") if source else c("未设置（按 [8] 选一个）", "33")))
+        print("账号源: %s" % (c(source, "36") if source else c("未设置（按 [9] 选一个）", "33")))
         print("账号数: %s" % (c("%d 个" % count, "32") if count else c("读不到（检查账号文件）", "33")))
         rule("-")
         print(" %s  清单             " % c("[1]", "36") + c("不联网，只列 uid / 通道 / 手机", "90"))
@@ -407,8 +407,9 @@ def do_account_menu(source: str) -> str:
         rule("-")
         print(" %s  录入账号         " % c("[5]", "36") + c("手工填 token → accounts.json（同 uid 只补空）", "90"))
         print(" %s  登录账号         " % c("[6]", "36") + c("手机号登录，token 自动写进 accounts.json（覆盖旧值）", "90"))
-        print(" %s  删除账号         " % c("[7]", "36") + c("按序号删掉一个号（token 一起删，留 .bak）", "90"))
-        print(" %s  换账号源         " % c("[8]", "36") + c("多个文件用逗号分隔", "90"))
+        print(" %s  通道管理         " % c("[7]", "36") + c("给某个号补 App / 小程序 token，或只删某一条通道", "90"))
+        print(" %s  删除账号         " % c("[8]", "36") + c("按序号删掉一个号（token 一起删，留 .bak）", "90"))
+        print(" %s  换账号源         " % c("[9]", "36") + c("多个文件用逗号分隔", "90"))
         print(" %s  返回上一级" % c("[0]", "90"))
         rule("-")
         choice = ask("选择", "2").strip().lower()
@@ -436,9 +437,12 @@ def do_account_menu(source: str) -> str:
                 source = detect_source("")
             pause()
         elif choice == "7":
-            do_delete(source)
+            do_channel(source)
             pause()
         elif choice == "8":
+            do_delete(source)
+            pause()
+        elif choice == "9":
             new = ask("新的账号源（多个用逗号分隔）", source or "")
             if new:
                 source = new
@@ -648,6 +652,120 @@ def do_delete(source: str) -> None:
         print(c("已删除 %s（文件现有 %d 条，旧文件留了 .bak）" % (name, result["kept"]), "31"))
     else:
         print(c("没删到：%s" % name, "33"))
+
+
+def do_channel(source: str) -> None:
+    """按序号给某个号补通道 / 删通道：只动指定的那一条 token。
+
+    通道数据一律读账号库（accounts.json）本身 —— 登录/录入/配额也都写它，
+    所以改完跑批立刻生效，不用再换源。
+    """
+    import ilife798_store as store
+
+    target = os.path.join(ACCOUNT_DIR, MAIN_ACCOUNT_FILE).replace("\\", "/")
+    if not os.path.exists(target):
+        print(c("账号库不存在：%s（先录入或登录一个号）" % target, "33"))
+        return
+    try:
+        entries = store.read_entries(target)
+    except Exception as exc:
+        print(c("读不了 %s：%s" % (target, exc), "31"))
+        return
+    if not entries:
+        print(c("账号库是空的：%s" % target, "33"))
+        return
+
+    clear()
+    print(bold("通道管理") + c("  一个号最多两条：App 1,1 与 小程序 1,5；改的只是 token 字段", "90"))
+    rule("=")
+    for index, entry in enumerate(entries, start=1):
+        uid = str(entry.get("uid") or "")
+        print(" %2d %-16s %-12s %-9s app=%-14s mini=%s" % (
+            index, display_name(entry)[:16],
+            (uid[:10] + "…") if len(uid) > 10 else (uid or "-"),
+            store.channel_summary(entry),
+            store.mask_token(str(entry.get("app_token") or "")) or "-",
+            store.mask_token(str(entry.get("mini_token") or "")) or "-",
+        ))
+    rule("=")
+    print("共 %d 条；[a] 只看清单改动  [b] 返回" % len(entries))
+    selected = ask("要改第几个（回车=取消）", "").strip()
+    if not selected:
+        return
+    try:
+        index = int(selected) - 1
+        if not 0 <= index < len(entries):
+            raise ValueError
+    except ValueError:
+        print(c("序号不合法：%s" % selected, "31"))
+        return
+
+    entry = entries[index]
+    uid = str(entry.get("uid") or "").strip()
+    if not uid:
+        print(c("这条没有 uid，无法精确定位，去文件里手工处理", "31"))
+        return
+    name = display_name(entry)
+    print()
+    print("选中的是：%s（uid=%s）" % (c(name, "33"), uid))
+    print("当前通道：%s · app=%s · mini=%s" % (
+        store.channel_summary(entry),
+        store.mask_token(str(entry.get("app_token") or "")) or "空",
+        store.mask_token(str(entry.get("mini_token") or "")) or "空"))
+    print()
+    print(" %s  补 App 通道 token       %s" % (c("[a]", "36"), c("app_token（1,1）", "90")))
+    print(" %s  补小程序通道 token     %s" % (c("[m]", "36"), c("mini_token（1,5）", "90")))
+    print(" %s  删 App 通道            %s" % (c("[A]", "31"), c("只清 app_token，小程序留着", "90")))
+    print(" %s  删小程序通道           %s" % (c("[M]", "31"), c("只清 mini_token，App 留着", "90")))
+    print(" %s  两条都删               %s" % (c("[x]", "31"), c("这个号没有可用凭证，跑批会跳过", "90")))
+    print(" %s  返回" % c("[0]", "90"))
+    action = ask("选择", "0").strip()
+
+    adds: Dict[str, str] = {}
+    clears: List[str] = []
+    if action == "a":
+        token = ask("app_token（粘贴整串，回车=取消）", "").strip()
+        if not token:
+            print(c("没填 token，未改动。", "90"))
+            return
+        adds["app"] = token
+    elif action == "m":
+        token = ask("mini_token（粘贴整串，回车=取消）", "").strip()
+        if not token:
+            print(c("没填 token，未改动。", "90"))
+            return
+        adds["mini"] = token
+    elif action == "A":
+        clears = ["app"]
+    elif action == "M":
+        clears = ["mini"]
+    elif action == "x":
+        clears = ["both"]
+    else:
+        print(c("已取消。", "90"))
+        return
+
+    try:
+        preview = store.set_channel(target, uid, add=adds, clear=clears, dry_run=True)
+    except ValueError as exc:
+        print(c(str(exc), "31"))
+        return
+    if not preview["changed"]:
+        print(c("没找到这个号，文件未改动。", "31"))
+        return
+    print()
+    print("改后：%s → %s" % (preview["before"][0], c(preview["after"][0], "32")))
+    if clears and ask("确认删除这个通道？y/n", "n").lower() not in ("y", "yes", "是"):
+        print(c("已取消，文件未改动。", "90"))
+        return
+    try:
+        store.set_channel(target, uid, add=adds, clear=clears)
+    except ValueError as exc:
+        print(c(str(exc), "31"))
+        return
+    print(c("已写入 %s（旧文件留了 .bak）" % target, "32"))
+    if not (store.channel_token(entry, "app") or store.channel_token(entry, "mini")):
+        print(c("注意：这个号现在没有任何通道，跑批会直接跳过它", "33"))
 
 
 def do_accounts(source: str) -> None:

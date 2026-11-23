@@ -274,6 +274,116 @@ def set_quota(
     return result
 
 
+# ---------------------------------------------------------------- 通道（App 1,1 / 小程序 1,5）
+#
+# 一个账号最多两条通道，各存一个 token：app_token / mini_token。跑批按「有哪个用哪个」，
+# 所以「补充通道」= 单独给某一条填 token，「删除通道」= 只清那一条的 token，另一条不动。
+# 两条都清掉等于这个号没有可用凭证 —— 允许（有时就是先停掉某个通道），跑批会自动跳过。
+
+CHANNEL_FIELDS = (("app", "app_token", "App 1,1"), ("mini", "mini_token", "小程序 1,5"))
+CHANNEL_ALIASES = {
+    "app": "app", "1,1": "app", "11": "app", "a": "app", "安卓": "app", "设备": "app",
+    "mini": "mini", "1,5": "mini", "15": "mini", "m": "mini", "小程序": "mini", "积分": "mini",
+    "both": "both", "两个": "both", "全部": "both",
+}
+
+
+def normalize_channel(name: str) -> Optional[str]:
+    """把用户写的通道名归一成 app / mini / both；认不出来返回 None。"""
+    return CHANNEL_ALIASES.get(str(name or "").strip().lower())
+
+
+def channel_field(channel: str) -> str:
+    """app → app_token，mini → mini_token。"""
+    for key, field, _label in CHANNEL_FIELDS:
+        if key == channel:
+            return field
+    raise ValueError("未知通道：%s（只有 app / mini）" % channel)
+
+
+def channel_label(channel: str) -> str:
+    for key, _field, label in CHANNEL_FIELDS:
+        if key == channel:
+            return label
+    return str(channel)
+
+
+def channel_token(entry: Dict[str, object], channel: str) -> str:
+    return str(entry.get(channel_field(channel)) or "").strip()
+
+
+def channel_summary(entry: Dict[str, object]) -> str:
+    """给人看的通道列：App / 小程序 / App+小程序 / 无。"""
+    names = [label.split(" ")[0] if label.startswith("App") else "小程序"
+             for key, field, label in CHANNEL_FIELDS if str(entry.get(field) or "").strip()]
+    return "+".join(names) or "无"
+
+
+def set_channel(
+    path: str,
+    key: str,
+    add: Optional[Dict[str, str]] = None,
+    clear: Optional[List[str]] = None,
+    dry_run: bool = False,
+) -> Dict[str, object]:
+    """补充 / 删除某账号指定通道的 token，其它通道原样保留。
+
+    add   {"app": "TOKEN", "mini": "TOKEN"} —— 只写给了 token 的那条（会覆盖旧 token）
+    clear ["app"] / ["mini"] / ["both"]     —— 只清那一条的字段
+    匹配顺序同 set_quota（uid → 名字 → 手机号）。写前留 .bak。
+    返回 {"path","matched","uids","before","after","added","cleared","changed","dry_run"}。
+    """
+    add = {str(k): str(v).strip() for k, v in dict(add or {}).items() if str(v).strip()}
+    targets: List[str] = []
+    for name in list(clear or []):
+        target = normalize_channel(name)
+        if target is None:
+            raise ValueError("未知通道：%s（只有 app / mini / both）" % name)
+        if target == "both":
+            targets.extend(key for key, _f, _l in CHANNEL_FIELDS)
+        else:
+            targets.append(target)
+    targets = list(dict.fromkeys(targets))
+    for name in add:
+        if normalize_channel(name) not in ("app", "mini"):
+            raise ValueError("add 里的通道只认 app / mini：%s" % name)
+
+    result: Dict[str, object] = {
+        "path": path, "matched": [], "uids": [], "before": [], "after": [],
+        "added": [], "cleared": [], "changed": False, "dry_run": bool(dry_run),
+    }
+    if not add and not targets:
+        return result
+
+    path = os.path.normpath(path)
+    entries = read_entries(path)
+    indexes = sorted(set(match_entries(entries, str(key or ""))))
+    if not indexes:
+        return result
+
+    for index in indexes:
+        entry = entries[index]
+        result["matched"].append(label_of(entry))
+        result["uids"].append(str(entry.get("uid") or ""))
+        result["before"].append(channel_summary(entry))
+        for name, token in add.items():
+            entry[channel_field(normalize_channel(name))] = token
+            result["added"].append((label_of(entry), channel_label(normalize_channel(name))))
+        for target in targets:
+            field = channel_field(target)
+            if str(entry.get(field) or "").strip():
+                result["cleared"].append((label_of(entry), channel_label(target)))
+            entry.pop(field, None)
+        # 保持字段顺序稳定：app_token 在前，mini_token 在后（缺的补空串，方便人眼扫文件）
+        entry.setdefault("app_token", "")
+        entry.setdefault("mini_token", "")
+        result["after"].append(channel_summary(entry))
+        result["changed"] = True
+    if result["changed"] and not dry_run:
+        save_entries(path, entries)
+    return result
+
+
 def mask_token(token: str) -> str:
     """日志里只露头尾，避免整串 token 被截屏/写进报告。"""
     token = str(token or "")

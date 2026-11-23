@@ -324,10 +324,11 @@ launch.do_quota_view = lambda source: dispatch.append(("quota", source))
 launch.do_accounts = lambda source: dispatch.append(("accounts", source))
 launch.do_add = lambda: dispatch.append(("add",))
 launch.do_delete = lambda source: dispatch.append(("delete", source))
+launch.do_channel = lambda source: dispatch.append(("channel", source))
 launch.do_login = lambda: (dispatch.append(("login",)), True)[1]
 launch.detect_source = lambda explicit="": "after-login-source"
 
-seq = ["1", "2", "3", "4", "5", "6", "7", "8", "0"]
+seq = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
 launch.ask = lambda prompt, default="": seq.pop(0) if seq else "0"
 returned = launch.do_account_menu("orig")
 check("二级 1 进纯清单", dispatch[0], ("overview", False))
@@ -336,17 +337,18 @@ check("二级 3 进配额与到期", dispatch[2][0], "quota")
 check("二级 4 进积分与余额明细", dispatch[3][0], "accounts")
 check("二级 5 进录入账号", dispatch[4][0], "add")
 check("二级 6 进登录账号", dispatch[5][0], "login")
-check("二级 7 进删除账号（用登录后的新源）", dispatch[6], ("delete", "after-login-source"))
-check("八个入口各调一次", len(dispatch), 7)   # 8=换源不调函数，只改返回值
+check("二级 7 进通道管理", dispatch[6][0], "channel")
+check("二级 8 进删除账号（用登录后的新源）", dispatch[7], ("delete", "after-login-source"))
+check("九个入口各调一次", len(dispatch), 8)   # 9=换源不调函数，只改返回值
 check("换源后返回值跟着变", returned, "0")     # 序列用完返回 "0"，正常退出
 
 # 换源真的改变返回值（调用方靠它回写一级菜单）
-seq = ["8", "0"]
-answers = iter(["8", "C:/new/accounts.json", "0"])
+seq = ["9", "0"]
+answers = iter(["9", "C:/new/accounts.json", "0"])
 launch.ask = lambda prompt, default="": next(answers, "0")
 launch.detect_source = real_detect_source
 switched = launch.do_account_menu("orig")
-check("二级 8 换账号源后返回新源", switched, "C:/new/accounts.json")
+check("二级 9 换账号源后返回新源", switched, "C:/new/accounts.json")
 
 # 0 直接返回，不调任何视图
 dispatch.clear()
@@ -358,7 +360,7 @@ check("按 0 不调任何入口", dispatch, [])
 
 # 非法输入不炸、能继续
 dispatch.clear()
-seq = ["9", "3", "0"]
+seq = ["zz", "3", "0"]
 launch.ask = lambda prompt, default="": seq.pop(0) if seq else "0"
 launch.do_account_menu("fake")
 check("非法输入后仍可继续", dispatch[0][0], "quota")

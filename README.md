@@ -314,14 +314,49 @@ python src/ilife798_pc.py login --phone 13800000000 --no-save
 | `[4] 积分与余额明细` | 可用/累计积分 + 钱包明细，能只查指定号、落 JSON / 报告 |
 | `[5] 录入账号` | 手工填 token → `accounts.json`（同 uid 只补空字段），**必须填可运行次数** |
 | `[6] 登录账号` | 手机号登录，token **自动写进 `accounts.json`**（同 uid 覆盖旧值）；新号必填次数，老号留空沿用原值 |
-| `[7] 删除账号` | 按序号删掉一个号（token 一起删，删前确认，旧文件留 `.bak`） |
-| `[8] 换账号源` | 多个文件用逗号分隔；换完一级菜单顶部显示的源同步更新 |
+| `[7] 通道管理` | 给某个号补 App / 小程序 token，或只删掉指定的一条通道（另一条不动） |
+| `[8] 删除账号` | 按序号删掉一个号（token 一起删，删前确认，旧文件留 `.bak`） |
+| `[9] 换账号源` | 多个文件用逗号分隔；换完一级菜单顶部显示的源同步更新 |
 
 登录/录入都直接写账号库 `accounts.json`，它本身就是跑批的账号源，所以登录完不用再改配置。
 `detect_source()` 还会把老版本的 `extra.json` 当历史数据并入，升级前登录的号不会丢。
 
 查询失败不影响看号：那一行备注列写原因，整批都失败就退化成纯清单。
 老的快捷键 `[e]` / `[q]` / `[l]` / `[d]` / `[s]` 已并入这里，按了会提示改按 `[3]`，不会静默执行也不会退出。
+
+## 通道配置（App 1,1 / 小程序 1,5）
+
+一个账号最多两条通道，各存一个 token：`app_token`（App 1,1）与 `mini_token`（小程序 1,5）。
+跑批按「有哪个用哪个」，所以补一条、删一条都是对单个字段的操作，互不影响。
+
+```bash
+# 只看每个号现在有哪几条通道（不写文件）
+python src/ilife798_menu.py channel --list
+
+# 只补小程序通道（App 通道的 token 原样保留）
+python src/ilife798_menu.py channel --uid 1573e2fceec06000 --set mini=TOKEN
+
+# 两条都要：重复给 --set
+python src/ilife798_menu.py channel --uid 1573e2fceec06000 --set app=TOKEN_A --set mini=TOKEN_M
+
+# 只删小程序通道（App 通道留着）
+python src/ilife798_menu.py channel --uid 1573e2fceec06000 --clear mini --yes
+
+# 两条都删（这个号暂时停用；跑批会跳过无 token 的号）
+python src/ilife798_menu.py channel --uid 1573e2fceec06000 --clear both --yes
+
+# 先预览
+python src/ilife798_menu.py channel --name 13800000001 --clear app --dry-run
+```
+
+| 入口 | 位置 | 能做什么 |
+|---|---|---|
+| 命令行 | `ilife798_menu.py channel` | `--list` / `--set 通道=TOKEN` / `--clear 通道` / `--dry-run` |
+| 启动器 | `[3] 账号管理 → [7] 通道管理` | 选号 → 补 App / 补小程序 / 删 App / 删小程序 / 两条都删 |
+| GUI | 账号页「改通道」 | 两条通道各一个输入框，点「删除这条」清掉该通道，保存时一起落盘 |
+
+通道名可以写 `app` / `mini` / `1,1` / `1,5` / `小程序` / `both`，大小写不敏感。
+删除只清那一个字段，配额（`runs_left` / `expires_at`）、备注、手机号都不动；写前照例留 `.bak`。
 
 ## 查积分与钱包余额
 

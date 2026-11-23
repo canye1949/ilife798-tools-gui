@@ -443,6 +443,9 @@ class AccountsPage(QWidget):
         self.quota_button = ghost_button("改配额")
         self.quota_button.clicked.connect(self.edit_quota)
         actions.addWidget(self.quota_button)
+        self.channel_button = ghost_button("改通道")
+        self.channel_button.clicked.connect(self.edit_channels)
+        actions.addWidget(self.channel_button)
         self.copy_button = ghost_button("复制 uid")
         self.copy_button.clicked.connect(self.copy_uid)
         actions.addWidget(self.copy_button)
@@ -595,7 +598,8 @@ class AccountsPage(QWidget):
 
     def on_selection(self) -> None:
         has = self.current_account() is not None
-        for button in (self.login_button, self.quota_button, self.copy_button, self.delete_button):
+        for button in (self.login_button, self.quota_button, self.channel_button,
+                       self.copy_button, self.delete_button):
             button.setEnabled(has)
 
     def target_path(self) -> str:
@@ -642,6 +646,27 @@ class AccountsPage(QWidget):
         dialog = QuotaDialog(path, account, parent=self)
         if dialog.exec():
             self.sig_log.emit("配额已更新：%s" % store.label_of(account), "ok")
+            self.reload()
+
+    def edit_channels(self) -> None:
+        """改通道：App / 小程序 各自补 token 或单独删掉一条。"""
+        from ilife798_gui_dialogs import ChannelDialog
+        account = self.current_account()
+        if account is None:
+            return
+        path = self.target_path()
+        uid = str(account.get("uid") or "")
+        entry = dict(self.raw_entries.get(uid) or account)
+        dialog = ChannelDialog(path, entry, parent=self)
+        if dialog.exec():
+            added = "、".join(store.channel_label(k) for k in getattr(dialog, "result_added", {}))
+            cleared = "、".join(store.channel_label(k) for k in getattr(dialog, "result_cleared", []))
+            parts = []
+            if added:
+                parts.append("补上 %s" % added)
+            if cleared:
+                parts.append("删掉 %s" % cleared)
+            self.sig_log.emit("%s：%s" % (store.label_of(account), "，".join(parts) or "通道已更新"), "ok")
             self.reload()
 
     def copy_uid(self) -> None:
