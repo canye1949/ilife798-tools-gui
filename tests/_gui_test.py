@@ -115,8 +115,10 @@ page.on_account_done(AccountResult("演示号B", "1000000000000002", 0, True, "�
 page.on_account_done(AccountResult("演示号C", "1000000000000003", 5, True, "获得 5 分",
                                     total=5, previous_total=0, channel="mini"), 3, 3)
 check("结果表三行", page.result_table.rowCount(), 3)
-check("结果表记了状态", page.result_table.item(0, 1).text(), "成功")
-check("结果表记了获得分", page.result_table.item(0, 2).text(), "+30")
+check("结果表记了状态", page.result_table.item(0, 2).text(), "成功")
+check("结果表记了获得分", page.result_table.item(0, 3).text(), "+30")
+check("结果表带通道列", page.result_table.item(0, 1).text(), "app")
+check("合并后只有一张结果表", hasattr(page, "delta_table"), False)
 
 import ilife798_gui_workers as workers
 rows, summary = workers.points_delta([

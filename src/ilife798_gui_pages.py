@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QProgressBar,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -38,6 +39,7 @@ from ilife798_gui_theme import PALETTE, mono_font
 from ilife798_gui_widgets import (
     Card,
     PageHeader,
+    set_cell,
     StatTile,
     danger_button,
     fill_table,
@@ -103,6 +105,7 @@ class BatchPage(QWidget):
         root.addLayout(stats)
 
         config = Card("运行设置")
+        config.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         root.addWidget(config)
 
         source_row = QHBoxLayout()
@@ -156,19 +159,15 @@ class BatchPage(QWidget):
         progress_row.addWidget(self.progress_label)
         config.add_layout(progress_row)
 
-        self.result_card = Card("本轮结果")
+        # 一张表说清「本轮跑了什么」和「比上次多了多少」：
+        # 以前是两张各占一半高度的表，同一批账号在上下两处重复出现，屏幕不够用。
+        self.result_card = Card("本轮结果", "状态/获得/说明来自本轮跑批；当前/上次/增量对比上次基线")
         self.result_table = make_table(
-            ["账号", "状态", "获得", "累计", "通道", "说明"], stretch_column=5
+            ["账号", "通道", "状态", "获得", "累计", "上次", "增量", "说明"], stretch_column=7
         )
         self.result_card.add(self.result_table, 1)
-        root.addWidget(self.result_card, 2)
-
-        self.delta_card = Card("积分增量", "对比上次基线；只写回拿到累计积分的账号")
-        self.delta_table = make_table(
-            ["账号", "通道", "当前", "上次", "增量", "状态"], stretch_column=5
-        )
-        self.delta_card.add(self.delta_table, 1)
-        root.addWidget(self.delta_card, 2)
+        # 表格拿全部剩余高度：配置卡固定高度，表格自己伸缩
+        root.addWidget(self.result_card, 1)
 
     # ------------------------------------------------------------ 交互
 
@@ -218,7 +217,6 @@ class BatchPage(QWidget):
         self._done = 0
         self._started_at = time.time()
         fill_table(self.result_table, [])
-        fill_table(self.delta_table, [])
         self.tile_accounts.set_value(str(len(accounts)))
         self.tile_gained.set_value("0", "accent")
         self.tile_verified.set_value("0/%d" % len(accounts))
@@ -324,13 +322,15 @@ class BatchPage(QWidget):
         self.result_table.insertRow(row)
         values = [
             str(getattr(result, "label", "")),
+            str(getattr(result, "channel", "") or "-"),
             state_text,
             "+%d" % gained if gained else "0",
             _fmt(getattr(result, "total", None)),
-            str(getattr(result, "channel", "") or "-"),
+            "-",                       # 上次基线：跑完算增量时回填
+            "-",                       # 增量：同上
             str(getattr(result, "message", "")),
         ]
-        colors = [None, tone, "ok" if gained else None, None, None, None]
+        colors = [None, None, tone, "ok" if gained else None, None, None, None, None]
         from ilife798_gui_widgets import set_row
         set_row(self.result_table, row, values, colors)
         self.result_table.scrollToBottom()
@@ -338,6 +338,25 @@ class BatchPage(QWidget):
         self.tile_verified.set_value("%d/%d" % (
             sum(1 for r in self.results if getattr(r, "verified", False)), self._total))
         self.sig_log.emit("%s → %s" % (getattr(result, 'label', ''), getattr(result, 'message', '')), tone)
+
+    def merge_delta_rows(self, rows) -> None:
+        """把增量结果按 uid 回填到本轮结果表的「上次 / 增量」两列。
+
+        行序以跑批完成顺序为准（结果表本来就是这么排），这里只补数值；
+        uid 不出现在界面上（hex 串太宽），靠 self.results 的下标对应。
+        """
+        by_uid = {str(row.get("uid") or ""): row for row in rows}
+        for index in range(min(self.result_table.rowCount(), len(self.results))):
+            uid = str(getattr(self.results[index], "uid", "") or "")
+            row = by_uid.get(uid)
+            if row is None:
+                continue
+            delta = row.get("delta")
+            status = str(row.get("status") or "")
+            tone = {"UP": "ok", "DOWN": "err", "ERROR": "warn", "NEW": "accent"}.get(status)
+            set_cell(self.result_table, index, 5, _fmt(row.get("previous_total")))
+            set_cell(self.result_table, index, 6,
+                     ("%+d" % delta) if delta is not None else "-", tone)
 
     def on_done(self, results, stopped: bool, error: str) -> None:
         self.start_button.setEnabled(True)
@@ -355,33 +374,13 @@ class BatchPage(QWidget):
             self.progress.setValue(self._total)
         if not results:
             return
-        # 结束后补一张积分增量表，并写回基线
+        # 跑完把增量回填进同一张表（不再单开一张表），并写回基线
         try:
             rows, summary = points_delta(results)
         except Exception as exc:
             self.sig_log.emit("算积分增量失败：%s" % exc, "warn")
             return
-        table_rows = []
-        colors = []
-        for row in rows:
-            delta = row.get("delta")
-            status = str(row.get("status") or "")
-            tone = {
-                "UP": "ok",
-                "DOWN": "err",
-                "ERROR": "warn",
-                "NEW": "accent",
-            }.get(status)
-            table_rows.append([
-                str(row.get("label") or "-"),
-                str(row.get("channel") or "-"),
-                _fmt(row.get("total")),
-                _fmt(row.get("previous_total")),
-                ("%+d" % delta) if delta is not None else "-",
-                balance.STATUS_LABELS.get(status, status),
-            ])
-            colors.append([None, None, None, None, tone, tone])
-        fill_table(self.delta_table, table_rows, colors)
+        self.merge_delta_rows(rows)
         self.sig_log.emit(balance.summary_line(rows), "ok")
 
 

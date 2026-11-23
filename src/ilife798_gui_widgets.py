@@ -14,6 +14,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QFont, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -189,6 +190,82 @@ class LogView(QPlainTextEdit):
         self.clear()
 
 
+class LogWindow(QWidget):
+    """独立日志窗：主窗不再挤一块日志区，日志单独呼出。
+
+    - 关掉只是隐藏，历史不丢（QWidget.close 默认 hide），再点按钮就回来；
+    - 窗口位置/大小由调用方用 QSettings 记住；
+    - 未读计数由调用方通过 bump() 累加，呼出时清零。
+    """
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent, Qt.Window)
+        self.setWindowTitle("ILife798 · 日志")
+        self.setObjectName("LogWindow")
+        self.resize(900, 460)
+        self.unread = 0
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(8)
+
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        title = QLabel("运行日志")
+        title.setObjectName("CardTitle")
+        header.addWidget(title)
+        self.counter = QLabel("")
+        self.counter.setObjectName("CardHint")
+        header.addWidget(self.counter)
+        header.addStretch(1)
+        self.pin_check = QCheckBox("置顶")
+        header.addWidget(self.pin_check)
+        clear_button = ghost_button("清空")
+        clear_button.clicked.connect(self.clear_log)
+        header.addWidget(clear_button)
+        self.export_button = ghost_button("导出")
+        header.addWidget(self.export_button)
+        root.addLayout(header)
+
+        self.view = LogView()
+        root.addWidget(self.view, 1)
+
+    # ------------------------------------------------------------ 转发
+
+    def append(self, text: str, level: str = "info") -> None:
+        self.view.append(text, level)
+        if not self.isVisible():
+            self.bump()
+
+    def clear_log(self) -> None:
+        self.view.clear_log()
+        self.unread = 0
+        self.update_counter()
+
+    def bump(self, count: int = 1) -> None:
+        self.unread += count
+        self.update_counter()
+
+    def update_counter(self) -> None:
+        self.counter.setText("" if not self.unread else "未读 %d 条" % self.unread)
+
+    def show_window(self) -> None:
+        self.unread = 0
+        self.update_counter()
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def apply_pin(self) -> None:
+        flags = self.windowFlags()
+        if self.pin_check.isChecked():
+            flags |= Qt.WindowStaysOnTopHint
+        else:
+            flags &= ~Qt.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+        self.show()
+
+
 def nav_button(text: str) -> QPushButton:
     """侧边栏导航按钮（可选中）。"""
     button = QPushButton(text)
@@ -227,6 +304,8 @@ def make_table(headers: Sequence[str], stretch_column: int = 1) -> QTableWidget:
     table = QTableWidget(0, len(headers))
     table.setHorizontalHeaderLabels(list(headers))
     table.verticalHeader().setVisible(False)
+    # 行高统一 26px：以前按字体自动算，中文挤在一起、扫一列很累
+    table.verticalHeader().setDefaultSectionSize(26)
     table.setAlternatingRowColors(True)
     table.setSelectionBehavior(QAbstractItemView.SelectRows)
     table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -257,6 +336,19 @@ def set_row(table: QTableWidget, row: int, values: Sequence[str],
         if tooltip:
             item.setToolTip(tooltip)
         table.setItem(row, column, item)
+
+
+def set_cell(table: QTableWidget, row: int, column: int, value: str,
+             tone: Optional[str] = None) -> None:
+    """只改一个格子（回填增量这类原地更新用）：不动其它列，也不改行序。"""
+    item = table.item(row, column)
+    if item is None:
+        item = QTableWidgetItem("")
+        item.setTextAlignment(int(Qt.AlignVCenter | Qt.AlignRight))
+        table.setItem(row, column, item)
+    item.setText(str(value))
+    if tone:
+        item.setForeground(QColor(PALETTE.get(tone, tone)))
 
 
 def fill_table(table: QTableWidget, rows: Sequence[Sequence[str]],

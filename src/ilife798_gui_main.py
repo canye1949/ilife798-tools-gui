@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""主窗口：侧边栏 + 三个页面 + 底部日志。"""
+"""主窗口：侧边栏 + 三个页面；日志单独呼出一个窗口（底部不再常驻占高度）。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
-    QSplitter,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -26,7 +25,7 @@ import ilife798_reports as reports
 from ilife798_gui_pages import AccountsPage, BatchPage, SettingsPage
 from ilife798_gui_workers import worker_running
 from ilife798_gui_theme import PALETTE, mono_font
-from ilife798_gui_widgets import LogView, ghost_button, nav_button
+from ilife798_gui_widgets import LogView, LogWindow, ghost_button, nav_button
 
 
 def program_dir() -> str:
@@ -113,10 +112,6 @@ class MainWindow(QMainWindow):
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(0)
 
-        self.splitter = QSplitter(Qt.Vertical)
-        self.splitter.setChildrenCollapsible(False)
-        self.splitter.setHandleWidth(1)
-
         self.stack = QStackedWidget()
         self.batch_page = BatchPage(self.source)
         self.accounts_page = AccountsPage(self.source)
@@ -127,32 +122,15 @@ class MainWindow(QMainWindow):
         self.batch_page.sig_status.connect(self.set_status)
         self.accounts_page.sig_status.connect(self.set_status)
         self.settings_page.sig_source_changed.connect(self.on_source_changed)
-        self.splitter.addWidget(self.stack)
-
-        self.log_view = LogView()
-        log_wrap = QWidget()
-        log_layout = QVBoxLayout(log_wrap)
-        log_layout.setContentsMargins(18, 10, 18, 12)
-        log_layout.setSpacing(8)
-        log_header = QHBoxLayout()
-        log_header.setSpacing(8)
-        log_title = QLabel("日志")
-        log_title.setObjectName("CardTitle")
-        log_header.addWidget(log_title)
-        log_header.addStretch(1)
-        clear_button = ghost_button("清空")
-        clear_button.clicked.connect(self.log_view.clear_log)
-        log_header.addWidget(clear_button)
-        save_button = ghost_button("导出")
-        save_button.clicked.connect(self.export_log)
-        log_header.addWidget(save_button)
-        log_layout.addLayout(log_header)
-        log_layout.addWidget(self.log_view, 1)
-        self.splitter.addWidget(log_wrap)
-        self.splitter.setSizes([620, 200])
-
-        right_layout.addWidget(self.splitter, 1)
+        # 页面吃满整个右侧：以前下面常驻一块日志，跑批表格被压到只剩几行
+        right_layout.addWidget(self.stack, 1)
         row.addWidget(right, 1)
+
+        # 日志单独一个窗：不点开就不占版面，需要时一键呼出
+        self.log_window = LogWindow(self)
+        self.log_window.export_button.clicked.connect(self.export_log)
+        self.log_window.pin_check.stateChanged.connect(lambda _s: self.log_window.apply_pin())
+        self.log_view: LogView = self.log_window.view
 
         self.source_label = QLabel()
         self.source_label.setObjectName("CardHint")
@@ -165,6 +143,7 @@ class MainWindow(QMainWindow):
 
         self.nav_buttons[0].setChecked(True)
         self.switch_page(0)
+        self.restore_log_geometry()
         self.log("界面就绪 · 账号源 %s" % self.source, "accent")
         self.log("提醒：登录/删除/改配额只作用于直接打开的那个账号文件", "info")
         self.accounts_page.reload()
@@ -195,6 +174,11 @@ class MainWindow(QMainWindow):
 
         box.addStretch(1)
 
+        self.log_button = nav_button("  日志")
+        self.log_button.setCheckable(False)
+        self.log_button.clicked.connect(self.toggle_log)
+        box.addWidget(self.log_button)
+
         data_button = nav_button("  打开数据目录")
         data_button.setCheckable(False)
         data_button.clicked.connect(self.open_data_dir)
@@ -220,7 +204,37 @@ class MainWindow(QMainWindow):
             self.accounts_page.reload()
 
     def log(self, text: str, level: str = "info") -> None:
-        self.log_view.append(text, level)
+        self.log_window.append(text, level)
+        self.update_log_button()
+
+    def toggle_log(self) -> None:
+        """一键呼出/收起日志窗（收起只是隐藏，内容留着）。"""
+        if self.log_window.isVisible():
+            self.log_window.hide()
+        else:
+            self.log_window.show_window()
+        self.update_log_button()
+
+    def update_log_button(self) -> None:
+        if not hasattr(self, "log_button"):
+            return
+        unread = self.log_window.unread
+        self.log_button.setText("  日志%s" % ("（%d）" % unread if unread else ""))
+
+    def restore_log_geometry(self) -> None:
+        """记住日志窗上次的位置/大小，别每次都开在屏幕正中。"""
+        geometry = self.settings.value("log_geometry")
+        if geometry:
+            try:
+                self.log_window.restoreGeometry(geometry)
+            except Exception:
+                pass
+
+    def save_log_geometry(self) -> None:
+        try:
+            self.settings.setValue("log_geometry", self.log_window.saveGeometry())
+        except Exception:
+            pass
 
     def set_status(self, text: str) -> None:
         self.status_label.setText(text)
@@ -267,6 +281,8 @@ class MainWindow(QMainWindow):
         if worker_running(worker):
             worker.request_stop()
             worker.wait(3000)
+        self.save_log_geometry()
+        self.log_window.hide()
         self.settings.setValue("source", self.source)
         super().closeEvent(event)
 
