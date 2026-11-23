@@ -768,6 +768,8 @@ class BatchRunner:
         if not targets:
             self._log("没有可执行的账号（缺少 uid 或 token）")
             return []
+        # 并发模式也必须逐账号回调：GUI 的「本轮结果」就是靠它一行一行插的，
+        # 只在最后把 results 一次性交给界面的话，跑到一半什么都看不到（2026-11-24 修）。
         show_label = len(targets) > 1
         # 并发度不超过账号数：多出来的许可没用，只会让日志里的「第 N 个」乱序
         slots = max(1, min(self.concurrency, len(targets)))
@@ -790,6 +792,7 @@ class BatchRunner:
         self._log("并发度 %d（账号 %d 个）" % (slots, len(targets)))
         with ThreadPoolExecutor(max_workers=slots) as pool:
             futures = [pool.submit(task, i, entry) for i, entry in enumerate(targets)]
+            finished = 0
             for future in as_completed(futures):
                 try:
                     future.result()
@@ -797,6 +800,13 @@ class BatchRunner:
                     self.stop.request("批量执行被停止")
                 except Exception as exc:
                     self._log("工作线程异常：%s" % exc)
+                finished += 1
+                # 按完成顺序逐条回调（不是只在最后一次性给全量）：
+                # GUI 的「本轮结果」一行一行插，跑到一半也能看到已完成账号。
+                slot = futures.index(future) if future in futures else -1
+                done_one = results[slot] if 0 <= slot < len(results) else None
+                if done_one is not None and self._on_account_done:
+                    self._on_account_done(done_one, finished, len(targets))
         done = [r for r in results if r is not None]
         return done
 

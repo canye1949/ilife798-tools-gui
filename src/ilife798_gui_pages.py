@@ -374,6 +374,12 @@ class BatchPage(QWidget):
             self.progress.setValue(self._total)
         if not results:
             return
+        # 兜底：万一某个跑法没逐条回调（历史 bug：并发模式只在最后 return），
+        # 这里按最终 results 补齐表格行 —— 表格绝不允许「跑完了还是空的」。
+        if self.result_table.rowCount() == 0:
+            self.results = list(results)
+            for index, item in enumerate(results, start=1):
+                self.on_account_done(item, index, len(results))
         # 跑完把增量回填进同一张表（不再单开一张表），并写回基线
         try:
             rows, summary = points_delta(results)
