@@ -96,6 +96,26 @@ try:
     # 增量回填：打桩的 points_delta 给了 +3
     check("上次列被回填", page.result_table.item(0, 5).text(), "1000")
     check("增量列被回填", page.result_table.item(0, 6).text(), "+3")
+    # 状态配色：未核验不再是橙色（warn），改成主题白；无新增用灰白
+    from ilife798_gui_theme import PALETTE
+    page3 = pages.BatchPage(DEMO)
+    page3._total = 3
+    page3._started_at = time.time()
+    page3.on_account_done(batch.AccountResult("绿号", "u-ok", 5, True, "获得 5 分",
+                                              total=100, channel="app"), 1, 3)
+    page3.on_account_done(batch.AccountResult("灰号", "u-same", 0, True, "无新增",
+                                              total=100, channel="app"), 2, 3)
+    page3.on_account_done(batch.AccountResult("白号", "u-unk", 0, False, "没拿到到账回执",
+                                              total=None, channel="app"), 3, 3)
+    check("成功仍用绿色", page3.result_table.item(0, 2).foreground().color().name(),
+          PALETTE["ok"].lower())
+    check("无新增用主题灰白", page3.result_table.item(1, 2).foreground().color().name(),
+          PALETTE["fg_dim"].lower())
+    check("未核验用主题白（不是橙色）", page3.result_table.item(2, 2).foreground().color().name(),
+          PALETTE["fg"].lower())
+    check("未核验不再等于 warn 色", PALETTE["fg"].lower() != PALETTE["warn"].lower(), True)
+    page3.close()
+
     # 兜底分支：模拟「一个 on_account_done 都没发」（老 bug 的样子），
     # on_done 必须按最终 results 自己把行补齐。
     page2 = pages.BatchPage(DEMO)

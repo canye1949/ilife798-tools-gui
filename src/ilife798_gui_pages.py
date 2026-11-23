@@ -312,12 +312,14 @@ class BatchPage(QWidget):
         self.progress.setFormat("%d/%d" % (self._done, self._total))
         gained = int(getattr(result, "gained", 0) or 0)
         verified = bool(getattr(result, "verified", False))
+        # 状态色只用于「值得注意」的结果：成功绿、无新增用主题灰白、未核验用主题白。
+        # 未核验以前是橙色（warn），在深底上像报错，其实它只是「没拿到到账回执」，不是失败。
         if verified and gained > 0:
-            state_text, tone = "成功", "ok"
+            state_text, tone, log_tone = "成功", "ok", "ok"
         elif verified:
-            state_text, tone = "无新增", "dim"
+            state_text, tone, log_tone = "无新增", "fg_dim", "info"
         else:
-            state_text, tone = "未核验", "warn"
+            state_text, tone, log_tone = "未核验", "fg", "warn"
         row = self.result_table.rowCount()
         self.result_table.insertRow(row)
         values = [
@@ -337,7 +339,7 @@ class BatchPage(QWidget):
         self.tile_gained.set_value(str(sum(int(getattr(r, 'gained', 0) or 0) for r in self.results)), "accent")
         self.tile_verified.set_value("%d/%d" % (
             sum(1 for r in self.results if getattr(r, "verified", False)), self._total))
-        self.sig_log.emit("%s → %s" % (getattr(result, 'label', ''), getattr(result, 'message', '')), tone)
+        self.sig_log.emit("%s → %s" % (getattr(result, 'label', ''), getattr(result, 'message', '')), log_tone)
 
     def merge_delta_rows(self, rows) -> None:
         """把增量结果按 uid 回填到本轮结果表的「上次 / 增量」两列。

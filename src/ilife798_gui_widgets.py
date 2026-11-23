@@ -153,6 +153,8 @@ class LogView(QPlainTextEdit):
         "warn": PALETTE["warn"],
         "err": PALETTE["err"],
         "accent": PALETTE["accent"],
+        "fg": PALETTE["fg"],
+        "fg_dim": PALETTE["fg_dim"],
     }
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
@@ -325,7 +327,7 @@ def make_table(headers: Sequence[str], stretch_column: int = 1) -> QTableWidget:
 def set_row(table: QTableWidget, row: int, values: Sequence[str],
             colors: Optional[Sequence[Optional[str]]] = None,
             tooltip: str = "") -> None:
-    """写一整行；colors 里给某几列上色（hex 或调色板键名）。"""
+    """写一整行；colors 里给某几列上色（hex 或调色板键名，如 fg / fg_dim / ok / warn）。"""
     for column, value in enumerate(values):
         item = QTableWidgetItem(str(value))
         item.setTextAlignment(int(Qt.AlignVCenter | (Qt.AlignLeft if column in (0, 1) else Qt.AlignRight)))
