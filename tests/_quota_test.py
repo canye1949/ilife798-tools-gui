@@ -1,17 +1,31 @@
 # -*- coding: utf-8 -*-
+"""配额只按日期算：到期日（expires_at）+ 每天一次（last_run）。次数制已删除。
+
+锁住这些行为：
+    parse_expiry         30 = 30 天（今天算第 1 天）/ 2026-12-31 / +30d
+    parse_quota          空 = 清空到期日（不过期）
+    mark_ran             跑完把 last_run 写成今天，第二天自动恢复
+    filter_ran_today     今天跑过的 uid 会被摘掉
+    prune                只删已到期的
+    migrate              老 runs_left 折成到期日并删字段；<=0 的号直接删
+    备份文件             绝不改写
+"""
 import json, os, sys
+from datetime import datetime
 
 # 测试里不弹验证码小窗：走终端/关闭模式，避免等用户输入
 os.environ["ILIFE798_CAPTCHA_VIEW"] = "off"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-import ilife798_quota as quota
 import ilife798_menu as menu
+import ilife798_quota as quota
 
 ok = True
 F = os.path.join(HERE, "_quota_out.json")
 B = os.path.join(HERE, "_quota_backup.json")
+NOW = datetime(2026, 11, 24, 9, 0, 0)          # 固定「今天」= 2026-11-24
+TODAY = "2026-11-24"
 
 
 def check(label, got, want):
@@ -30,71 +44,107 @@ def reset():
 
 
 def write(entries):
-    json.dump(entries, open(F, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    with open(F, "w", encoding="utf-8") as handle:
+        json.dump(entries, handle, ensure_ascii=False, indent=2)
 
 
-print("== parse_quota（数字=次数）==")
-check("5 = 5 次", quota.parse_quota("5")[:3], (True, 5, ""))
-check("1 = 1 次", quota.parse_quota("1")[:3], (True, 1, ""))
-check("空 = 不限", quota.parse_quota("")[:3], (True, None, ""))
-check("0 被拒", quota.parse_quota("0")[0], False)
-check("-3 走日期解析→被拒", quota.parse_quota("-3")[0], False)
-check("日期仍可用", quota.parse_quota("2026-12-31")[:3][1:], (None, "2026-12-31"))
-check("+30d 仍可用", quota.parse_quota("+30d")[:3][1:], (None, quota.parse_expiry("+30d")[1]))
+def disk():
+    with open(F, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+print("== parse_expiry（只认日期/天数）==")
+check("30 = 30 天（今天算第 1 天）", quota.parse_expiry("30", NOW)[:2], (True, "2026-12-23"))
+check("1 = 今天就到期", quota.parse_expiry("1", NOW)[:2], (True, TODAY))
+check("日期原样", quota.parse_expiry("2026-12-31", NOW)[:2], (True, "2026-12-31"))
+check("+30d", quota.parse_expiry("+30d", NOW)[:2], (True, "2026-12-23"))
+check("+2w", quota.parse_expiry("+2w", NOW)[:2], (True, "2026-12-07"))
+check("过去的日期被拒", quota.parse_expiry("2026-11-01", NOW)[0], False)
+check("0 天被拒", quota.parse_expiry("0", NOW)[0], False)
+check("乱写被拒", quota.parse_expiry("三十天", NOW)[0], False)
 
 print()
-print("== 扣次数 ==")
+print("== parse_quota / parse_required_expiry ==")
+check("空 = 清空到期日", quota.parse_quota("", NOW)[:2], (True, ""))
+check("7 = 7 天", quota.parse_quota("7", NOW)[:2][1], "2026-11-30")
+check("必填时空被拒", quota.parse_required_expiry("", NOW)[0], False)
+check("必填时给日期通过", quota.parse_required_expiry("2026-12-31", NOW)[:2], (True, "2026-12-31"))
+check("resolve 空 + 未放行 = 失败", quota.resolve_expiry("")[0], False)
+check("resolve 空 + 放行 = 不过期", quota.resolve_expiry("", allow_unlimited=True)[:2], (True, ""))
+check("resolve 给 20 = 20 天", quota.resolve_expiry("20", allow_unlimited=True)[:2][1], "2026-12-13")
+
+print()
+print("== 到期判定 / 文案 ==")
+check("过期 = 不可用", quota.is_dead({"expires_at": "2026-11-01"}, NOW), True)
+check("今天到期当天仍可用", quota.is_dead({"expires_at": TODAY}, NOW), False)
+check("没有到期日 = 不过期", quota.is_dead({}, NOW), False)
+check("老 runs_left=0 不再判死（交给迁移）", quota.is_dead({"runs_left": 0}, NOW), False)
+check("剩天数", quota.days_left({"expires_at": "2026-11-27"}, NOW), 3)
+check("文案含今天可跑", quota.quota_text({"expires_at": "2026-11-27"}, NOW), "2026-11-27（剩 3 天） · 今日可跑")
+
+print()
+print("== 每天一次：mark_ran / filter_ran_today ==")
 reset()
 write([
-    {"name": "两次号", "uid": "1111", "app_token": "A", "runs_left": 2},
-    {"name": "无限号", "uid": "2222", "app_token": "B"},
-    {"name": "一次号", "uid": "3333", "app_token": "C", "runs_left": 1},
+    {"name": "甲", "uid": "1111", "app_token": "A"},
+    {"name": "乙", "uid": "2222", "app_token": "B"},
 ])
-rep = quota.consume_runs([F], ["1111", "2222", "3333"], 1)
-check("两次号 2→1", [d for d in rep["decayed"] if d[0] == "两次号"], [("两次号", 1)])
-check("一次号用完被删", rep["removed"], ["一次号"])
-check("无限号不进 decayed", [d[0] for d in rep["decayed"]], ["两次号"])
-disk = {e["name"]: e for e in json.load(open(F, encoding="utf-8"))}
-check("文件里剩 2 条", sorted(disk), ["两次号", "无限号"])
-check("两次号 runs_left=1", disk["两次号"]["runs_left"], 1)
-check("无限号没有 runs_left 字段", "runs_left" in disk["无限号"], False)
+rep = quota.mark_ran([F], ["1111"], NOW)
+check("记下 1 个", rep["marked"], ["甲"])
+d = {e["name"]: e for e in disk()}
+check("甲的 last_run = 今天", d["甲"]["last_run"], TODAY)
+check("乙没被动", "last_run" in d["乙"], False)
+check("今天跑过的不再选中", quota.filter_ran_today([F], ["1111", "2222"], NOW), ["1111"])
+check("换了日期自动恢复", quota.filter_ran_today([F], ["1111", "2222"], datetime(2026, 11, 25, 9, 0, 0)), [])
+rep2 = quota.mark_ran([F], ["1111"], NOW)
+check("同一秒重复写不重复记", rep2["marked"], [])
+check("标记不改到期日", "expires_at" in d["甲"], False)
 
 print()
-print("== 再跑一轮：两次号归零被删 ==")
-rep2 = quota.consume_runs([F], ["1111"], 1)
-check("归零即删", rep2["removed"], ["两次号"])
-check("只剩无限号", [e["name"] for e in json.load(open(F, encoding="utf-8"))], ["无限号"])
-
-print()
-print("== 没参与的账号不动 ==")
-reset()
-write([{"name": "旁观号", "uid": "9999", "app_token": "Z", "runs_left": 3}])
-quota.consume_runs([F], ["other-uid"], 1)
-check("旁观号仍是 3", json.load(open(F, encoding="utf-8"))[0]["runs_left"], 3)
-
-print()
-print("== App 备份不被扣 ==")
-json.dump({"version": 1, "accounts": [{"uid": "1111", "token": "t", "runs_left": 5}]},
-          open(B, "w", encoding="utf-8"), ensure_ascii=False)
-rep3 = quota.consume_runs([B], ["1111"], 1)
-check("备份文件被跳过", B in rep3["skipped"], True)
-check("备份内容未变", json.load(open(B, encoding="utf-8"))["accounts"][0]["runs_left"], 5)
-
-print()
-print("== prune 清理用完/到期的 ==")
+print("== prune：只删已到期 ==")
 reset()
 write([
-    {"name": "用完号", "uid": "1", "app_token": "A", "runs_left": 0},
-    {"name": "过期号", "uid": "2", "app_token": "B", "expires_at": "2026-01-01"},
-    {"name": "正常号", "uid": "3", "app_token": "C", "runs_left": 1, "expires_at": "2026-12-31"},
+    {"name": "过期号", "uid": "1", "app_token": "A", "expires_at": "2026-11-01"},
+    {"name": "今天到期", "uid": "2", "app_token": "B", "expires_at": TODAY},
+    {"name": "长久号", "uid": "3", "app_token": "C", "expires_at": "2026-12-31"},
+    {"name": "不过期号", "uid": "4", "app_token": "D"},
 ])
-rep4 = quota.prune(F)
-check("删掉用完+过期", sorted(rep4["removed"]), ["用完号", "过期号"])
-check("留下正常号", [e["name"] for e in json.load(open(F, encoding="utf-8"))], ["正常号"])
-check("quota_text 正常号", quota.quota_text({"runs_left": 1, "expires_at": "2026-12-31"}).startswith("剩 1 次"), True)
+rep3 = quota.prune(F, NOW)
+check("只删过期号", rep3["removed"], ["过期号"])
+check("其余 3 条还在", [e["name"] for e in disk()], ["今天到期", "长久号", "不过期号"])
 
 print()
-print("== 登录时写 runs ==")
+print("== migrate：次数 → 到期日 ==")
+reset()
+write([
+    {"name": "三次号", "uid": "1", "app_token": "A", "runs_left": 3},
+    {"name": "用完号", "uid": "2", "app_token": "B", "runs_left": 0},
+    {"name": "长到期号", "uid": "3", "app_token": "C", "runs_left": 5, "expires_at": "2027-01-01"},
+    {"name": "已是日期号", "uid": "4", "app_token": "D", "expires_at": "2026-12-31"},
+])
+rep4 = quota.migrate_runs_to_expiry([F], NOW)
+check("迁移了 2 条", sorted(m[0] for m in rep4["moved"]), ["三次号", "长到期号"])
+check("用完号被删", rep4["exhausted"], ["用完号"])
+after = {e["name"]: e for e in disk()}
+check("三次号 → 今天+2", after["三次号"]["expires_at"], "2026-11-26")
+check("runs_left 字段已删", "runs_left" in after["三次号"], False)
+check("原本更晚的到期日保留", after["长到期号"]["expires_at"], "2027-01-01")
+check("已是日期号不动", after["已是日期号"]["expires_at"], "2026-12-31")
+check("迁移后只剩 3 条", len(after), 3)
+
+print()
+print("== App 备份不被改写 ==")
+with open(B, "w", encoding="utf-8") as handle:
+    json.dump({"version": 1, "accounts": [{"uid": "1111", "token": "t", "runs_left": 5}]}, handle)
+rep5 = quota.mark_ran([B], ["1111"], NOW)
+check("备份被跳过", B in rep5["skipped"], True)
+rep6 = quota.migrate_runs_to_expiry([B], NOW, dry_run=True)
+check("迁移也不碰备份", B in rep6["skipped"], True)
+with open(B, encoding="utf-8") as handle:
+    check("备份内容未变", json.load(handle)["accounts"][0]["runs_left"], 5)
+
+print()
+print("== 登录时写到期日 ==")
 
 
 class FakeClient:
@@ -112,11 +162,12 @@ class FakeClient:
 
 
 reset()
-r = menu.login_channel(FakeClient(), "13800000001", False, "App 1,1", F, "次数号",
-                       graph="AAAA", sms="111111", interactive=False, runs=3)
+r = menu.login_channel(FakeClient(), "13800000001", False, "App 1,1", F, "到期号",
+                       graph="AAAA", sms="111111", interactive=False, expires="2026-12-31")
 check("登录成功", r[0], True)
-check("返回带可跑轮数", "可跑 3 轮" in r[1], True)
-check("落盘 runs_left=3", json.load(open(F, encoding="utf-8"))[0].get("runs_left"), 3)
+check("返回带到期日", "到期 2026-12-31" in r[1], True)
+check("落盘 expires_at", disk()[0].get("expires_at"), "2026-12-31")
+check("没有写 runs_left", "runs_left" in disk()[0], False)
 
 reset()
 print()

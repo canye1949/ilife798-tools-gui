@@ -100,10 +100,10 @@ class LoginDialog(QDialog):
 
         quota_row = QHBoxLayout()
         quota_row.setSpacing(8)
-        quota_row.addWidget(QLabel("可运行次数"))
+        quota_row.addWidget(QLabel("到期日"))
         self.runs_edit = QLineEdit("")
-        self.runs_edit.setPlaceholderText("必填，例如 5（每跑一轮扣 1，扣完删号）")
-        self.runs_edit.setMaxLength(6)
+        self.runs_edit.setPlaceholderText("必填，例如 2026-12-31 或 30（= 30 天）")
+        self.runs_edit.setMaxLength(12)
         quota_row.addWidget(self.runs_edit, 1)
         card.add_layout(quota_row)
         self.runs_hint = QLabel("")
@@ -180,11 +180,11 @@ class LoginDialog(QDialog):
         if not hasattr(self, "runs_hint") or not hasattr(self, "runs_edit"):
             return
         if self._is_known_phone():
-            self.runs_hint.setText("这个号已在账号库里：留空 = 沿用原配额；填数字 = 改成该次数")
-            self.runs_edit.setPlaceholderText("留空 = 沿用原配额（也可填 5 改成 5 轮）")
+            self.runs_hint.setText("这个号已在账号库里：留空 = 沿用原到期日；填日期 = 改成该到期日")
+            self.runs_edit.setPlaceholderText("留空 = 沿用原到期日（也可填 2026-12-31 改期）")
         else:
-            self.runs_hint.setText("新号必须填可运行次数，不再默认不限")
-            self.runs_edit.setPlaceholderText("必填，例如 5（每跑一轮扣 1，扣完删号）")
+            self.runs_hint.setText("新号必须填到期日；配额按天算，一天跑一次")
+            self.runs_edit.setPlaceholderText("必填，例如 2026-12-31 或 30（= 30 天）")
 
     def set_status(self, text: str, tone: str = "dim") -> None:
         color = {"dim": PALETTE["fg_mute"], "ok": PALETTE["ok"],
@@ -297,22 +297,22 @@ class LoginDialog(QDialog):
         if not sms:
             self.set_status("先输入短信验证码", "err")
             return
-        raw_runs = self.runs_edit.text().strip()
+        raw_expiry = self.runs_edit.text().strip()
         known = self._is_known_phone()
-        if raw_runs:
-            ok_runs, runs, note = quota.parse_required_runs(raw_runs)
-            if not ok_runs:
+        if raw_expiry:
+            ok_exp, expires, note = quota.parse_required_expiry(raw_expiry)
+            if not ok_exp:
                 self.set_status("配额：%s" % note, "err")
                 return
         elif known:
-            runs = None            # 老号：沿用文件里原有的次数
+            expires = ""           # 老号：沿用文件里原有的到期日
             note = "沿用原配额"
         else:
-            self.set_status("新号必须填可运行次数（1 以上的整数）", "err")
+            self.set_status("新号必须填到期日（2026-12-31 / 30 = 30 天 / +30d）", "err")
             self.runs_edit.setFocus()
             return
-        self._planned_runs = runs
-        self._runs_require = not known
+        self._planned_expires = expires
+        self._requires_expiry = not known
         self.set_status("配额：%s，正在登录…" % note, "warn")
         self._busy(True, "正在登录…")
         worker = LoginWorker(phone, sms, self.is_mini, self)
@@ -337,11 +337,11 @@ class LoginDialog(QDialog):
             return
         try:
             info = save_login(phone, uid, token, self.is_mini, self.target_path,
-                              runs=getattr(self, "_planned_runs", None),
-                              require_runs=getattr(self, "_runs_require", True))
+                              expires=getattr(self, "_planned_expires", ""),
+                              require_expiry=getattr(self, "_requires_expiry", True))
         except store.QuotaRequired as exc:
             self._busy(False)
-            self.set_status("新号没有配额，未写入：%s" % exc, "err")
+            self.set_status("新号没有到期日，未写入：%s" % exc, "err")
             self.runs_edit.setFocus()
             return
         except Exception as exc:
@@ -390,13 +390,12 @@ class LoginDialog(QDialog):
 
 
 class QuotaDialog(QDialog):
-    """改一个账号的配额：数字=可运行次数，日期或 +30d=到期日，空=不限。"""
+    """改一个账号的配额（只有到期日）：日期 / 30=30 天 / +30d，空 = 不过期。"""
 
     def __init__(self, path: str, entry: Dict[str, object], parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.path = path
         self.entry = entry
-        self.result_runs: Optional[int] = None
         self.result_expires: str = ""
         self.cleared = False
 
@@ -415,10 +414,10 @@ class QuotaDialog(QDialog):
         sub.setObjectName("PageSub")
         root.addWidget(sub)
 
-        card = Card(hint="数字 = 可运行次数（每跑一轮扣 1）；日期（2026-12-31）或 +30d = 到期日；回车 = 次数不限、不过期")
+        card = Card(hint="日期 2026-12-31 / 30（= 30 天）/ +30d = 到期日；回车 = 清空到期日（不过期）。配额按天算，一天跑一次")
         root.addWidget(card, 1)
         self.edit = QLineEdit("")
-        self.edit.setPlaceholderText("例如 5 / 2026-12-31 / +30d")
+        self.edit.setPlaceholderText("例如 2026-12-31 / 30 / +30d")
         card.add(self.edit)
         self.status = QLabel("")
         self.status.setWordWrap(True)
@@ -436,15 +435,15 @@ class QuotaDialog(QDialog):
 
     def submit(self) -> None:
         raw = self.edit.text().strip()
-        ok_parse, runs, expires, note = quota.parse_quota(raw)
+        ok_parse, expires, note = quota.parse_quota(raw)
         if not ok_parse:
             self.status.setStyleSheet("color: %s;" % PALETTE["err"])
             self.status.setText("没看懂：%s" % note)
             return
-        clear = runs is None and not expires
+        clear = not expires
         uid = str(self.entry.get("uid") or "")
         try:
-            preview = store.set_quota(self.path, uid, runs=runs, expires=expires,
+            preview = store.set_quota(self.path, uid, expires=expires,
                                      clear=clear, dry_run=True)
         except Exception as exc:
             self.status.setStyleSheet("color: %s;" % PALETTE["err"])
@@ -455,12 +454,11 @@ class QuotaDialog(QDialog):
             self.status.setText("没找到这个账号，文件未改动")
             return
         try:
-            store.set_quota(self.path, uid, runs=runs, expires=expires, clear=clear)
+            store.set_quota(self.path, uid, expires=expires, clear=clear)
         except Exception as exc:
             self.status.setStyleSheet("color: %s;" % PALETTE["err"])
             self.status.setText("写入失败：%s" % exc)
             return
-        self.result_runs = runs
         self.result_expires = expires
         self.cleared = clear
         self.accept()

@@ -211,6 +211,25 @@ class BatchPage(QWidget):
             self.sig_log.emit("账号源里没有可用账号（缺 uid 或 token）", "err")
             return
 
+        # 一天一次：今天已经跑过的账号从本轮里摘掉（跑完会写 last_run）
+        quota_paths = [part.strip().strip('"') for part in source.replace(";", ",").split(",") if part.strip()]
+        quota_paths = [path for path in quota_paths if os.path.isfile(path)]
+        try:
+            import ilife798_quota as quota
+            ran = set(quota.filter_ran_today(quota_paths, [str(a.get("uid") or "") for a in accounts]))
+        except Exception as exc:
+            ran = set()
+            self.sig_log.emit("配额模块不可用，跳过「今天已跑」过滤：%s" % exc, "warn")
+        if ran:
+            names = [str(a.get("name") or a.get("phone") or a.get("uid") or "?")
+                     for a in accounts if str(a.get("uid") or "") in ran]
+            self.sig_log.emit("今天已经跑过，跳过 %d 个：%s（明天再跑）" % (len(names), "、".join(names)), "warn")
+            accounts = [a for a in accounts if str(a.get("uid") or "") not in ran]
+            if not accounts:
+                self.sig_log.emit("本轮没有可跑账号：全部都在今天跑过了（配额按天算，一天一次）", "err")
+                return
+        self._quota_paths = quota_paths
+
         self.source = source
         self.results = []
         self._total = len(accounts)
@@ -230,6 +249,7 @@ class BatchPage(QWidget):
 
         mode = "parallel" if self.mode_combo.currentIndex() == 0 else "sequential"
         dry = self.dry_check.isChecked()
+        self._dry_run = bool(dry)
         worker = BatchWorker(
             accounts,
             workers=self.workers_spin.value(),
@@ -376,6 +396,16 @@ class BatchPage(QWidget):
             self.progress.setValue(self._total)
         if not results:
             return
+        # 一天一次：真实跑完才记 last_run（dry-run 不记，明天照常能跑）
+        if not getattr(self, "_dry_run", False):
+            try:
+                import ilife798_quota as quota
+                marked = quota.mark_ran(getattr(self, "_quota_paths", []),
+                                        [str(getattr(r, "uid", "") or "") for r in results])
+                if marked.get("marked"):
+                    self.sig_log.emit("记下今天已跑 %d 个（明天自动恢复）" % len(marked["marked"]), "info")
+            except Exception as exc:
+                self.sig_log.emit("记录今天已跑失败：%s" % exc, "warn")
         # 兜底：万一某个跑法没逐条回调（历史 bug：并发模式只在最后 return），
         # 这里按最终 results 补齐表格行 —— 表格绝不允许「跑完了还是空的」。
         if self.result_table.rowCount() == 0:
@@ -398,7 +428,7 @@ class AccountsPage(QWidget):
     sig_log = Signal(str, str)
     sig_status = Signal(str)
 
-    HEADERS = ["#", "账号", "uid", "通道", "手机", "配额", "到期", "可用积分", "钱包", "备注"]
+    HEADERS = ["#", "账号", "uid", "通道", "手机", "到期", "今日", "可用积分", "钱包", "备注"]
 
     def __init__(self, source: str = "", parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -427,7 +457,7 @@ class AccountsPage(QWidget):
         self.tile_total = StatTile("账号总数", "0")
         self.tile_dual = StatTile("双通道", "0", "accent")
         self.tile_points = StatTile("可用积分合计", "-", "ok")
-        self.tile_quota = StatTile("次数将尽", "0")
+        self.tile_quota = StatTile("即将到期", "0")
         for tile in (self.tile_total, self.tile_dual, self.tile_points, self.tile_quota):
             stats.addWidget(tile)
         stats.addStretch(1)
@@ -516,9 +546,9 @@ class AccountsPage(QWidget):
             ) or "无"
             import ilife798_quota as quota
             raw = self.raw_entries.get(uid) or account
-            runs = quota.runs_left(raw)
             days = quota.days_left(raw)
             dead = quota.is_dead(raw)
+            today_text = "已跑" if quota.ran_today(raw) else "可跑"
             info = self.info_results[index - 1] if index - 1 < len(self.info_results) else {}
             available = info.get("available")
             wallet = info.get("wallet_total")
@@ -534,8 +564,8 @@ class AccountsPage(QWidget):
                 (uid[:10] + "…") if len(uid) > 10 else (uid or "-"),
                 channels,
                 phone or "-",
-                _fmt(runs, " 次") if runs is not None else "不限",
                 _fmt(days, " 天") if days is not None else "不过期",
+                today_text,
                 available_text,
                 _fmt(wallet),
                 note,
@@ -543,10 +573,10 @@ class AccountsPage(QWidget):
             row_colors: List[Optional[str]] = [None] * len(rows[-1])
             if dead:
                 row_colors = ["err"] * len(rows[-1])
-            elif runs is not None and runs <= 2:
-                row_colors[5] = "warn"
             elif days is not None and days <= 3:
-                row_colors[6] = "warn"
+                row_colors[5] = "warn"
+            elif today_text == "已跑":
+                row_colors[6] = "fg_dim"
             if available is not None and not dead:
                 row_colors[7] = "ok"
             colors.append(row_colors)
@@ -556,9 +586,10 @@ class AccountsPage(QWidget):
         near = 0
         import ilife798_quota as quota2
         for account in self.accounts:
-            runs = quota2.runs_left(account)
-            days = quota2.days_left(account)
-            if (runs is not None and runs <= 2) or (days is not None and days <= 3):
+            uid = str(account.get("uid") or "")
+            raw = self.raw_entries.get(uid) or account
+            days = quota2.days_left(raw)
+            if days is not None and days <= 3:
                 near += 1
         total_points = sum(int(r.get("available") or 0) for r in self.info_results if r.get("available"))
         self.tile_total.set_value(str(len(self.accounts)))

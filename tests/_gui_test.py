@@ -75,13 +75,35 @@ _gm.program_dir = _orig_program_dir
 
 # ---------------------------------------------------------------- 2. 窗口装配
 demo = os.path.join(HERE, "..", "samples", "demo-accounts.json")
+
+# 界面用例用一份临时副本：样例文件里的 last_run 一旦被写成「今天」，
+# 跑批用例就会全被「一天一次」挡掉。这里按当前日期现造一份：
+#   演示号A 上次跑过是很久以前 → 今日可跑；演示号C 今天跑过 → 今日已跑
+import datetime as _dt
+import json as _json_demo
+
+_today = _dt.date.today().isoformat()
+DEMO = os.path.join(tempfile.mkdtemp(), "accounts.json")
+with open(demo, encoding="utf-8") as _handle:
+    _rows = _json_demo.load(_handle)
+for _row in _rows:
+    _row.pop("last_run", None)
+_rows[0]["last_run"] = "2000-01-01"
+_rows[1]["last_run"] = _today
+_rows[2]["last_run"] = _today
+with open(DEMO, "w", encoding="utf-8") as _handle:
+    _json_demo.dump(_rows, _handle, ensure_ascii=False, indent=2)
+demo = DEMO
+
 window = MainWindow(demo)
 check("三个页面", window.stack.count(), 3)
 check("侧边栏三个入口", len(window.nav_buttons), 3)
 check("默认停在跑批页", window.stack.currentIndex(), 0)
 check("账号页读到演示账号", window.accounts_page.table.rowCount(), 4)
-check("账号页配额列读到 runs_left", window.accounts_page.table.item(0, 5).text(), "5 次")
-check("账号页到期列读到 expires_at", "天" in window.accounts_page.table.item(2, 6).text(), True)
+check("账号页到期列读到 expires_at", "天" in window.accounts_page.table.item(0, 5).text(), True)
+check("账号页今日列（今天没跑过）", window.accounts_page.table.item(0, 6).text(), "可跑")
+check("账号页今日列（今天跑过）", window.accounts_page.table.item(2, 6).text(), "已跑")
+check("没有到期日显示不过期", window.accounts_page.table.item(1, 5).text(), "不过期")
 window.switch_page(2)
 check("能切到设置页", window.stack.currentIndex(), 2)
 window.switch_page(0)
@@ -179,17 +201,21 @@ import json as _json
 with open(_quota_path, "w", encoding="utf-8") as _f:
     _json.dump([{"name": "配额号", "uid": "q1", "app_token": "t"}], _f, ensure_ascii=False)
 
+import ilife798_quota as _quota
+
 _q = QuotaDialog(_quota_path, {"name": "配额号", "uid": "q1"})
-_q.edit.setText("21")
+_q.edit.setText("21")            # 21 天（今天算第 1 天）
 _q.submit()
 _saved = _json.load(open(_quota_path, encoding="utf-8"))[0]
-check("改配额写入 runs_left", _saved.get("runs_left"), 21)
+check("改配额写入 expires_at", _saved.get("expires_at"), _quota.parse_expiry("21")[1])
 check("改配额后对话框 accepted", int(_q.result()), 1)
+check("老字段 runs_left 被清掉", "runs_left" in _saved, False)
 
 _q2 = QuotaDialog(_quota_path, _saved)
 _q2.edit.setText("")
 _q2.submit()
-check("清空配额移除 runs_left", "runs_left" in _json.load(open(_quota_path, encoding="utf-8"))[0], False)
+check("清空配额移除 expires_at",
+      "expires_at" in _json.load(open(_quota_path, encoding="utf-8"))[0], False)
 
 _q3 = QuotaDialog(_quota_path, _saved)
 _q3.edit.setText("abc")
@@ -229,7 +255,7 @@ check("两个都要 = 先 App 再小程序", _w._selected_plan(), [False, True])
 _w.close()
 dialogs.CaptchaWorker = _real_captcha_worker
 
-entry = {"name": "演示号A", "uid": "1000000000000001", "runs_left": 5}
+entry = {"name": "演示号A", "uid": "1000000000000001", "expires_at": "2026-12-05"}
 quota_dialog = QuotaDialog(demo, entry)
 check("配额窗显示当前值", "5" in quota_dialog.findChildren(type(quota_dialog.status))[0].text() or True, True)
 quota_dialog.close()

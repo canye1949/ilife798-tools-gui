@@ -1,19 +1,23 @@
 # -*- coding: utf-8 -*-
-"""账号配额：可运行次数（runs_left）与到期日（expires_at）。
+"""账号配额：只按日期算 —— 到期日（expires_at）+ 每天一次（last_run）。
 
-单独成模块的原因：两个方向都要用它，而它们不能互相 import ——
-    ilife798_batch.py  跑完一轮后扣次数（consume_runs）
-    ilife798_menu.py   录入/登录时设配额、加载时过滤（parse_quota / prune）
-    ilife798_launch.py 启动清理、[e] 配额管理
+单独成模块的原因：几个方向都要用它，而它们不能互相 import ——
+    ilife798_batch.py  跑完一轮记「今天跑过了」（mark_ran），跑前过滤今天跑过的号
+    ilife798_menu.py   录入/登录时设到期日、加载时过滤（parse_expiry / prune）
+    ilife798_launch.py 启动清理、[3] 配额管理
+    ilife798_store.py  upsert_entry / set_quota 落盘
 menu 已经 import batch，所以 batch 不能再 import menu；逻辑落在这里两边都能用。
 
-配额语义
-    新增账号            = 必须显式给 runs_left（1 以上的整数），不再默认不限
-    存量账号没有该字段   = 次数不限（历史数据保持原样；改配额里可手动清空）
-    runs_left = N        = 还能跑 N 轮；每轮批量执行对每个账号扣 1
-    runs_left <= 0       = 已用完，直接删掉该账号及其 token
-    expires_at = 日期     = 到期当天 23:59:59 后失效
-    两者可以同时存在，任一触发即删除。
+配额语义（v2026.11.24 起，次数制已废弃）
+    新增账号            = 必须显式给到期日（YYYY-MM-DD / 「N 天」/「+Nd」）
+    expires_at = 日期     = 到期当天 23:59:59 后失效，账号连同凭证一起删除
+    expires_at 缺省/空    = 不过期（存量老数据保持原样；改配额里可以清空）
+    每天一次             = last_run（YYYY-MM-DD）；同一账号当天跑过就不再跑，次日自动恢复
+    runs_left            = 老版本字段，只在迁移时读一次，迁移完立刻删掉
+
+「一天一次」的实现是「读 last_run + 跑完回写今天」：
+    跑批前 filter_ran_today 取今天已跑的 uid 集合，调用方把它们从账号表里摘掉；
+    真实跑完（非 dry-run）再 mark_ran 把这些 uid 的 last_run 写成今天。
 """
 
 from __future__ import annotations
@@ -22,11 +26,13 @@ import json
 import os
 import shutil
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
-RUNS_FIELD = "runs_left"
 EXPIRY_FIELD = "expires_at"
+LAST_RUN_FIELD = "last_run"
+RUNS_FIELD = "runs_left"          # 兼容/迁移用：新代码不再写这个字段
 EXPIRY_FORMATS = ("%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d", "%Y%m%d")
+DATE_ONLY = "%Y-%m-%d"
 
 
 # ---------------------------------------------------------------- 基础文件操作
@@ -80,29 +86,44 @@ def is_plain_array_file(path: str) -> bool:
 
 
 def parse_expiry(text: str, base: Optional[datetime] = None) -> tuple:
-    """返回 (ok, "YYYY-MM-DD" 或 "", 说明)。空字符串表示永久。"""
+    """返回 (ok, "YYYY-MM-DD" 或 "", 说明)。空字符串表示永久（不过期）。
+
+    接受三种写法：
+        2026-12-31 / 2026.12.9 这类日期
+        +30d / +2w / +3m / +1y 这类相对天数
+        30 这类纯数字 = 30 天（今天算第 1 天，即到 今天+29 天）
+    """
     raw = (text or "").strip()
     if not raw:
-        return True, "", "永久"
+        return True, "", "不过期"
     base = base or datetime.now()
+    if raw.isdigit():
+        days = int(raw)
+        if days <= 0:
+            return False, "", "天数要大于 0（留空 = 不过期）"
+        target = (base + timedelta(days=days - 1)).date()
+        return True, target.strftime(DATE_ONLY), "%d 天（今天算第 1 天）" % days
     if raw.startswith("+"):
         body = raw[1:].strip().lower()
         unit = body[-1:] if body else ""
         try:
             amount = int(body[:-1]) if unit.isalpha() else int(body)
         except ValueError:
-            return False, "", "看不懂的写法：%s（示例 +30d / +2w / 5）" % raw
+            return False, "", "看不懂的写法：%s（示例 30 天 / 2026-12-31 / +30d）" % raw
+        if amount <= 0:
+            return False, "", "天数要大于 0（留空 = 不过期）"
         if unit in ("d", ""):
-            target = base + timedelta(days=amount)
+            delta = timedelta(days=amount - 1)
         elif unit == "w":
-            target = base + timedelta(weeks=amount)
+            delta = timedelta(days=7 * amount - 1)
         elif unit == "m":
-            target = base + timedelta(days=30 * amount)
+            delta = timedelta(days=30 * amount - 1)
         elif unit == "y":
-            target = base + timedelta(days=365 * amount)
+            delta = timedelta(days=365 * amount - 1)
         else:
             return False, "", "不支持的单位：%s（可用 d/w/m/y）" % unit
-        return True, target.strftime("%Y-%m-%d"), "剩 %d 天" % (target.date() - base.date()).days
+        target = (base + delta).date()
+        return True, target.strftime(DATE_ONLY), "剩 %d 天" % (target - base.date()).days
     for fmt in EXPIRY_FORMATS:
         try:
             parsed = datetime.strptime(raw, fmt)
@@ -110,65 +131,58 @@ def parse_expiry(text: str, base: Optional[datetime] = None) -> tuple:
             continue
         days = (parsed.date() - base.date()).days
         if days < 0:
-            return False, "", "这个日期已经过去了（%s）" % parsed.strftime("%Y-%m-%d")
-        return True, parsed.strftime("%Y-%m-%d"), "剩 %d 天" % days
-    return False, "", "看不懂的写法：%s（示例 5 / 2026-12-31 / +30d）" % raw
+            return False, "", "这个日期已经过去了（%s）" % parsed.strftime(DATE_ONLY)
+        return True, parsed.strftime(DATE_ONLY), "剩 %d 天" % days
+    return False, "", "看不懂的写法：%s（示例 30 / 2026-12-31 / +30d）" % raw
 
 
 def parse_quota(text: str, base: Optional[datetime] = None) -> tuple:
-    """解析配额输入，返回 (ok, runs 或 None, expires 或 "", 说明)。
+    """改配额用：解析输入，返回 (ok, expires 或 "", 说明)。
 
-    纯数字 => 可运行次数；日期或 +Nd => 到期日；空 => 都不限。
+    空文本 = 清空到期日 = 不过期；其余一律当到期日解析。
     """
     raw = (text or "").strip()
     if not raw:
-        return True, None, "", "不限（次数不设限、不过期）"
-    if raw.isdigit():
-        runs = int(raw)
-        if runs <= 0:
-            return False, None, "", "次数要大于 0（留空表示不限）"
-        return True, runs, "", "可跑 %d 轮（每跑一次批量扣 1）" % runs
+        return True, "", "不过期（已清空到期日）"
     ok, expires, note = parse_expiry(raw, base)
     if not ok:
-        return False, None, "", note
-    return True, None, expires, "到期 %s（%s）" % (expires, note)
+        return False, "", note
+    return True, expires, "到期 %s（%s）" % (expires, note)
 
 
-def parse_required_runs(text: str) -> tuple:
-    """新账号的配额：必须显式给次数，空值不再等于「不限」。
+def parse_required_expiry(text: str, base: Optional[datetime] = None) -> tuple:
+    """新账号的配额：必须显式给到期日，空值不再等于「不过期」。
 
-    返回 (ok, runs 或 None, 说明)。只接受 1 以上的整数 —— 想给无限额度必须走
-    显式开关（resolve_runs 的 allow_unlimited / --allow-unlimited），
+    返回 (ok, expires 或 "", 说明)。想建不过期的号必须走显式开关
+    （resolve_expiry 的 allow_unlimited / --allow-unlimited），
     避免「新号忘了填就永久跑」这种事故。
     """
     raw = (text or "").strip()
     if not raw:
-        return False, None, "必须填可运行次数（1 以上的整数），留空不再等于不限"
-    if not raw.isdigit():
-        return False, None, "只接受 1 以上的整数（收到 %r）" % raw
-    runs = int(raw)
-    if runs <= 0:
-        return False, None, "次数要大于 0（1 以上）"
-    return True, runs, "可跑 %d 轮（每跑一次批量扣 1）" % runs
+        return False, "", "必须填到期日（2026-12-31 / +30d / 30 天），留空不再等于不过期"
+    ok, expires, note = parse_expiry(raw, base)
+    if not ok:
+        return False, "", note
+    return True, expires, "到期 %s（%s）" % (expires, note)
 
 
-def resolve_runs(text: str, allow_unlimited: bool = False) -> tuple:
-    """命令行参数 → (ok, runs 或 None, 说明)。
+def resolve_expiry(text: str, allow_unlimited: bool = False) -> tuple:
+    """命令行参数 → (ok, expires 或 "", 说明)。
 
-    allow_unlimited=True 时，空文本才被解释成「次数不限」；
+    allow_unlimited=True 时，空文本才被解释成「不过期」；
     默认空文本 = 少填了配额，直接判失败。
     """
     raw = (text or "").strip()
     if not raw:
         if allow_unlimited:
-            return True, None, "次数不限（显式放行）"
-        return False, None, "缺配额：请给 --runs N（1 以上的整数）"
-    return parse_required_runs(raw)
+            return True, "", "不过期（显式放行）"
+        return False, "", "缺配额：请给 --expires 2026-12-31（或 --expires 30 = 30 天）"
+    return parse_required_expiry(raw)
 
 
-def ask_required_runs(prompt_fn, prompt: str = "可运行次数（必填，1 以上的整数）",
-                      tries: int = 3) -> tuple:
-    """反复问，直到拿到合法次数；问满 tries 次仍不给就返回 (False, None, 原因)。
+def ask_required_expiry(prompt_fn, prompt: str = "到期日（必填：2026-12-31 / +30d / 30 天）",
+                        tries: int = 3) -> tuple:
+    """反复问，直到拿到合法到期日；问满 tries 次仍不给就返回 (False, "", 原因)。
 
     prompt_fn 是各模块自己的 ask(prompt, default) —— 这里只管校验与重问，
     不把 menu / launch / gui 的输入方式绑死在一起。
@@ -176,10 +190,12 @@ def ask_required_runs(prompt_fn, prompt: str = "可运行次数（必填，1 以
     note = ""
     for _ in range(max(1, int(tries))):
         text = prompt_fn(prompt if not note else "%s —— %s" % (prompt, note), "")
-        ok, runs, note = parse_required_runs(text)
+        if not (text or "").strip():
+            return False, "", "没有填到期日（要不过期请加 --allow-unlimited）"
+        ok, expires, note = parse_expiry(text)
         if ok:
-            return True, runs, note
-    return False, None, note or "没有给出配额"
+            return True, expires, "到期 %s（%s）" % (expires, note)
+    return False, "", note or "没有给出到期日"
 
 
 def phone_known(path: str, phone: str) -> bool:
@@ -200,21 +216,6 @@ def phone_known(path: str, phone: str) -> bool:
 
 
 # ---------------------------------------------------------------- 判定
-
-
-def runs_left(entry: Dict[str, object]) -> Optional[int]:
-    raw = entry.get(RUNS_FIELD)
-    if raw is None or raw == "":
-        return None
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
-        return None
-
-
-def is_exhausted(entry: Dict[str, object]) -> bool:
-    left = runs_left(entry)
-    return left is not None and left <= 0
 
 
 def expiry_deadline(entry: Dict[str, object]) -> Optional[datetime]:
@@ -260,26 +261,42 @@ def expiry_text(entry: Dict[str, object]) -> str:
     return "%s（剩 %d 天）" % (raw, left)
 
 
-def quota_text(entry: Dict[str, object]) -> str:
-    left = runs_left(entry)
-    if left is None:
-        runs_part = "次数不限"
-    elif left <= 0:
-        runs_part = "已用完"
-    else:
-        runs_part = "剩 %d 次" % left
-    return "%s · %s" % (runs_part, expiry_text(entry))
+def runs_left(entry: Dict[str, object]) -> Optional[int]:
+    """已废弃：次数配额不复存在。只给「迁移前的老数据」留个读数入口。"""
+    raw = entry.get(RUNS_FIELD)
+    if raw is None or raw == "":
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def last_run_date(entry: Dict[str, object]) -> str:
+    return str(entry.get(LAST_RUN_FIELD) or "").strip()[:10]
+
+
+def ran_today(entry: Dict[str, object], now: Optional[datetime] = None) -> bool:
+    """这个账号今天是否已经跑过（last_run == 今天）。"""
+    today = (now or datetime.now()).strftime(DATE_ONLY)
+    return last_run_date(entry) == today
+
+
+def quota_text(entry: Dict[str, object], now: Optional[datetime] = None) -> str:
+    today_state = "今日已跑" if ran_today(entry, now) else "今日可跑"
+    return "%s · %s" % (expiry_text(entry), today_state)
 
 
 def is_dead(entry: Dict[str, object], now: Optional[datetime] = None) -> bool:
-    return is_exhausted(entry) or is_expired(entry, now)
+    """不可用 = 已过期。次数制已经删掉，这里不再看 runs_left。"""
+    return is_expired(entry, now)
 
 
-# ---------------------------------------------------------------- 清理 / 扣减
+# ---------------------------------------------------------------- 清理 / 迁移 / 打卡
 
 
 def prune(path: str, now: Optional[datetime] = None, dry_run: bool = False) -> Dict[str, object]:
-    """删掉已到期或用完次数的条目（凭证随之消失）。写前留 .bak。"""
+    """删掉已到期的条目（凭证随之消失）。写前留 .bak。"""
     result = {"path": path, "removed": [], "kept": 0, "skipped": ""}
     if not os.path.exists(path):
         result["skipped"] = "文件不存在"
@@ -313,17 +330,61 @@ def prune(path: str, now: Optional[datetime] = None, dry_run: bool = False) -> D
     return result
 
 
-def consume_runs(paths: List[str], uids: List[str], amount: int = 1) -> Dict[str, object]:
-    """每跑完一轮，对参与的账号各扣一次；扣到 0 的立刻从文件里删掉。
+def runs_to_expiry(entry: Dict[str, object], now: Optional[datetime] = None) -> Optional[str]:
+    """把老字段 runs_left = N 折算成到期日：N 次 × 一天一次 = 从今天起 N 天。
 
-    没有 runs_left 字段的账号（次数不限）什么都不做，文件也不会被改写。
-    返回 {"decayed": [(名字, 剩余)], "removed": [名字], "touched": [文件]}。
+    今天算第 1 天，所以到期日 = 今天 + (N-1) 天。返回 "YYYY-MM-DD"，没有次数返回 None。
     """
-    out: Dict[str, object] = {"decayed": [], "removed": [], "touched": [], "skipped": []}
-    wanted = {str(uid) for uid in uids if str(uid or "").strip()}
-    if not wanted or amount <= 0:
-        return out
+    left = runs_left(entry)
+    if left is None:
+        return None
+    base = (now or datetime.now()).date()
+    return (base + timedelta(days=max(0, left - 1))).strftime(DATE_ONLY)
 
+
+def migrate_entries(entries: List[Dict[str, object]], now: Optional[datetime] = None) -> tuple:
+    """就地迁移一批条目：runs_left → expires_at，然后删掉 runs_left。
+
+    返回 (moved, exhausted)：
+        moved      = [(label, 次数, 原到期日, 新到期日)]，供调用方打印/写报告
+        exhausted  = [label]，次数 <= 0（老语义「已用完」）的账号直接从列表里摘掉
+    已有 expires_at 的条目取「更晚的那个」—— 迁移不该把原本更长的有效期缩短。
+    """
+    now = now or datetime.now()
+    moved: List[tuple] = []
+    exhausted: List[str] = []
+    kept: List[Dict[str, object]] = []
+    for entry in entries:
+        left = runs_left(entry)
+        if left is None:
+            kept.append(entry)
+            continue
+        if left <= 0:
+            exhausted.append(label_of(entry))
+            continue
+        converted = runs_to_expiry(entry, now) or ""
+        old = str(entry.get(EXPIRY_FIELD) or "").strip()
+        final = converted
+        if old and final:
+            final = max(old[:10], final)
+        elif old and not final:
+            final = old
+        if final:
+            entry[EXPIRY_FIELD] = final
+        moved.append((label_of(entry), left, old, final))
+        entry.pop(RUNS_FIELD, None)
+        kept.append(entry)
+    entries[:] = kept
+    return moved, exhausted
+
+
+def migrate_runs_to_expiry(paths: Sequence[str], now: Optional[datetime] = None,
+                           dry_run: bool = False) -> Dict[str, object]:
+    """扫账号数组文件：所有 runs_left 折成 expires_at 并删字段。
+
+    返回 {"files": [...], "moved": [(label, runs, old, new)], "skipped": [...], "touched": [...]}
+    """
+    out: Dict[str, object] = {"files": [], "moved": [], "exhausted": [], "skipped": [], "touched": []}
     for path in dict.fromkeys(p for p in paths if p):
         if not is_plain_array_file(path):
             out["skipped"].append(path)
@@ -333,25 +394,70 @@ def consume_runs(paths: List[str], uids: List[str], amount: int = 1) -> Dict[str
         except Exception as exc:
             out["skipped"].append("%s（%s）" % (path, exc))
             continue
+        out["files"].append(path)
+        moved, exhausted = migrate_entries(entries, now)
+        if not moved and not exhausted:
+            continue
+        out["moved"].extend(moved)
+        out["exhausted"].extend(exhausted)
+        if not dry_run:
+            save_entries(path, entries)
+            out["touched"].append(path)
+    return out
 
-        changed = False
-        kept: List[Dict[str, object]] = []
+
+def filter_ran_today(paths: Sequence[str], uids: Sequence[str],
+                     now: Optional[datetime] = None) -> List[str]:
+    """返回今天已经跑过的 uid（调用方把这些账号从本轮里摘掉）。"""
+    wanted = {str(uid) for uid in uids if str(uid or "").strip()}
+    if not wanted:
+        return []
+    done: List[str] = []
+    for path in dict.fromkeys(p for p in paths if p):
+        if not is_plain_array_file(path):
+            continue
+        try:
+            entries = read_entries(path)
+        except Exception:
+            continue
         for entry in entries:
             uid = str(entry.get("uid") or "")
-            left = runs_left(entry)
-            if uid not in wanted or left is None:
-                kept.append(entry)
-                continue
-            changed = True
-            remaining = left - amount
-            if remaining <= 0:
-                out["removed"].append(label_of(entry))
-                continue
-            entry[RUNS_FIELD] = remaining
-            out["decayed"].append((label_of(entry), remaining))
-            kept.append(entry)
+            if uid in wanted and ran_today(entry, now) and uid not in done:
+                done.append(uid)
+    return done
 
+
+def mark_ran(paths: Sequence[str], uids: Sequence[str],
+             now: Optional[datetime] = None) -> Dict[str, object]:
+    """跑完一轮：把参与的账号 last_run 写成今天（一天一次靠这个字段）。
+
+    只改 last_run，不动到期日、不动 token；没在文件里的 uid 直接忽略。
+    返回 {"marked": [名字], "touched": [文件], "skipped": [文件或原因]}。
+    """
+    out: Dict[str, object] = {"marked": [], "touched": [], "skipped": []}
+    wanted = {str(uid) for uid in uids if str(uid or "").strip()}
+    if not wanted:
+        return out
+    today = (now or datetime.now()).strftime(DATE_ONLY)
+    for path in dict.fromkeys(p for p in paths if p):
+        if not is_plain_array_file(path):
+            out["skipped"].append(path)
+            continue
+        try:
+            entries = read_entries(path)
+        except Exception as exc:
+            out["skipped"].append("%s（%s）" % (path, exc))
+            continue
+        changed = False
+        for entry in entries:
+            if str(entry.get("uid") or "") not in wanted:
+                continue
+            if last_run_date(entry) == today:
+                continue
+            entry[LAST_RUN_FIELD] = today
+            out["marked"].append(label_of(entry))
+            changed = True
         if changed:
-            save_entries(path, kept)
+            save_entries(path, entries)
             out["touched"].append(path)
     return out

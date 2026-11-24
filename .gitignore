@@ -40,3 +40,7 @@ Thumbs.db
 tmp*/
 _fix.py
 
+
+# GUI 冒烟留下的截图与临时文本
+[0-9]*-*.png
+[0-9]*.txt

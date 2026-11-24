@@ -402,7 +402,7 @@ def do_account_menu(source: str) -> str:
         rule("-")
         print(" %s  清单             " % c("[1]", "36") + c("不联网，只列 uid / 通道 / 手机", "90"))
         print(" %s  清单 + 余额      " % c("[2]", "32") + c("联网查可用积分 + 钱包合计（默认最常用）", "90"))
-        print(" %s  配额与到期       " % c("[3]", "36") + c("剩余次数 / 到期日，可清理用完的账号", "90"))
+        print(" %s  配额与到期       " % c("[3]", "36") + c("到期日 + 今天跑没跑，可清理到期账号", "90"))
         print(" %s  积分与余额明细   " % c("[4]", "36") + c("可用/累计积分 + 钱包明细，可只查指定号 / 存 JSON", "90"))
         rule("-")
         print(" %s  录入账号         " % c("[5]", "36") + c("手工填 token → accounts.json（同 uid 只补空）", "90"))
@@ -489,36 +489,28 @@ def do_login() -> bool:
     gateway, app_salt, mini_salt = _secrets()
     client = pc.Client(gateway, app_salt, mini_salt)
 
-    runs = None
     expires = ""
     import ilife798_quota as quota
 
     if quota.phone_known(target, phone):
-        # 老号重登：配额沿用原值，只给个可选的修改入口
-        answer = ask("要改次数吗（回车=保持原配额；数字如 5 = 改成 5 轮）", "")
+        # 老号重登：到期日沿用原值，只给个可选的修改入口
+        answer = ask("要改到期日吗（回车=保持原值；2026-12-31 / 30 = 30 天 / +30d）", "")
         if answer:
-            ok_parse, parsed_runs, _ignored, note = menu.parse_quota(answer)
-            if ok_parse and parsed_runs is not None:
-                runs = parsed_runs
-                print(c("配额：%s" % note, "33"))
+            ok_parse, parsed_expires, note = quota.parse_expiry(answer)
+            if ok_parse and parsed_expires:
+                expires = parsed_expires
+                print(c("配额：到期 %s（%s）" % (expires, note), "33"))
             else:
-                print(c("没看懂：%s，保持原配额" % note, "33"))
+                print(c("没看懂：%s，保持原到期日" % note, "33"))
         else:
-            print(c("配额：沿用该手机号原有的次数（老号重登不重填）", "90"))
+            print(c("配额：沿用该手机号原有的到期日（老号重登不重填）", "90"))
     else:
-        ok_runs, runs, runs_note = quota.ask_required_runs(ask, "可运行次数（新账号必填，1 以上的整数）")
-        if not ok_runs:
-            print(c("%s，本次未登录。" % runs_note, "31"))
+        ok_exp, expires, expires_note = quota.ask_required_expiry(
+            ask, "到期日（新账号必填：2026-12-31 / 30 = 30 天 / +30d）")
+        if not ok_exp:
+            print(c("%s，本次未登录。" % expires_note, "31"))
             return False
-        print(c("配额：%s（用完或到期后自动删除该账号）" % runs_note, "33"))
-    raw_expiry = ask("凭证到期日（回车=不过期；2026-12-31 / +30d）", "")
-    if raw_expiry:
-        ok_parse, parsed_expires, note = menu.parse_expiry(raw_expiry)
-        if ok_parse:
-            expires = parsed_expires
-            print(c("凭证到期：%s（%s），到期后自动删除该账号" % (expires, note), "33"))
-        else:
-            print(c("%s，本次按不过期处理" % note, "33"))
+        print(c("配额：%s（配额按天算，一天跑一次；到期后自动删除该账号）" % expires_note, "33"))
 
     results = []
     for index, (is_mini, label) in enumerate(channels, start=1):
@@ -526,7 +518,7 @@ def do_login() -> bool:
         print(bold("=== 第 %d/%d 轮：%s ===" % (index, len(channels), label)))
         print(c("每轮都有自己的图形码和短信码，短信会再发一条。", "90"))
         ok, detail = menu.login_channel(client, phone, is_mini, label, target, phone,
-                                        interactive=True, expires=expires, runs=runs)
+                                        interactive=True, expires=expires)
         print("  %s  %s" % (c("成功", "32") if ok else c("失败", "33"), detail))
         results.append((label, ok, detail))
         if not ok and index < len(channels):
@@ -566,10 +558,21 @@ def do_login() -> bool:
 
 
 def purge_on_start(source: str) -> None:
-    """启动时把到期账号连同凭证一起删掉，删了就说一声。"""
+    """启动时先迁移老的次数配额，再把到期账号连同凭证一起删掉，删了就说一声。"""
     import ilife798_menu as menu
+    import ilife798_quota as quota
 
-    for path in dict.fromkeys(split_paths(source)):
+    paths = list(dict.fromkeys(split_paths(source)))
+    # 老数据里可能还留着 runs_left（次数制）：N 次 = 从今天起 N 天，顺手折成到期日
+    try:
+        migrated = quota.migrate_runs_to_expiry(paths)
+    except Exception as exc:
+        migrated = {"moved": [], "skipped": [str(exc)]}
+        print(c("[ilife798] 次数配额迁移失败：%s" % exc, "33"))
+    if migrated.get("moved"):
+        print(c("[ilife798] 已把 %d 个账号的剩余次数折成到期日（N 次 = 从今天起 N 天）" % len(migrated["moved"]), "33"))
+
+    for path in paths:
         try:
             report = menu.purge_expired(path)
         except Exception as exc:
@@ -870,7 +873,7 @@ def do_quota_view(source: str) -> None:
     import ilife798_quota as quota
 
     clear()
-    print(bold("配额与到期") + c("  次数用完或到期后，该账号连同凭证一起删除", "90"))
+    print(bold("配额与到期") + c("  配额只按日期算：到期后账号连同凭证一起删除；每天最多跑一次", "90"))
     rule("=")
     rows = []
     for path in dict.fromkeys(split_paths(source)):
@@ -896,20 +899,21 @@ def do_quota_view(source: str) -> None:
     expired = 0
     for index, (_path, entry) in enumerate(rows, start=1):
         left = quota.days_left(entry)
-        remaining = quota.runs_left(entry)
         if quota.is_dead(entry):
-            state = c("不可用", "31")
+            state = c("已到期", "31")
             expired += 1
-        elif (left is not None and left <= 3) or (remaining is not None and remaining <= 2):
-            state = c("快用尽", "33")
+        elif left is not None and left <= 3:
+            state = c("快到期", "33")
+        elif quota.ran_today(entry):
+            state = c("今日已跑", "90")
         else:
-            state = c("可用", "32")
+            state = c("今日可跑", "32")
         uid = str(entry.get("uid") or "")
         print(" %2d %-14s %-12s %-30s %s" % (
             index, display_name(entry), (uid[:10] + "…") if len(uid) > 10 else (uid or "-"),
             quota.quota_text(entry), state))
     rule("=")
-    print("共 %d 条，不可用 %d 条" % (len(rows), expired))
+    print("共 %d 条，已到期 %d 条（配额按天：到期即删，一天一次）" % (len(rows), expired))
     if not expired:
         return
     if ask("现在删除这些账号的凭证？y/n", "n").lower() not in ("y", "yes", "是"):

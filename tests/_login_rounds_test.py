@@ -62,7 +62,8 @@ reset()
 print("== 两轮都成功，每轮各自拉码发短信 ==")
 client = FakeClient()
 r1 = menu.login_channel(client, "13800000001", False, "App 1,1", TARGET,
-                        "测试号", graph="AAAA", sms="111111", interactive=False, runs=5)
+                        "测试号", graph="AAAA", sms="111111", interactive=False,
+                        expires="2026-12-31")
 r2 = menu.login_channel(client, "13800000001", True, "小程序 1,5", TARGET,
                         "测试号", graph="BBBB", sms="222222", interactive=False)
 check("第一轮成功", r1[0], True)
@@ -72,7 +73,7 @@ check("发了两次短信（通道不同）", [s[2] for s in client.sms_sent], [
 check("两轮短信码各自独立", [l[0] for l in client.logged_in], ["111111", "222222"])
 disk = json.load(open(TARGET, encoding="utf-8"))
 check("合并成 1 条", len(disk), 1)
-check("新号配额落盘", disk[0].get("runs_left"), 5)
+check("新号配额落盘", disk[0].get("expires_at"), "2026-12-31")
 check("app_token 用了第一轮的码", disk[0]["app_token"].startswith("APP111111"), True)
 check("mini_token 用了第二轮的码", disk[0]["mini_token"].startswith("MINI222222"), True)
 check("两轮图片文件名不同", sorted(os.path.basename(p) for p in
@@ -85,10 +86,12 @@ print()
 print("== 第一轮失败，第二轮照跑 ==")
 client = FakeClient(fail_on=(False,))
 ra = menu.login_channel(client, "13800000001", False, "App 1,1", TARGET,
-                        "测试号", graph="AAAA", sms="111111", interactive=False, runs=5)
-# 第一轮失败 = 库里没这个号，所以第二轮等于「新号登录」，必须带 runs
+                        "测试号", graph="AAAA", sms="111111", interactive=False,
+                        expires="2026-12-31")
+# 第一轮失败 = 库里没这个号，所以第二轮等于「新号登录」，必须带到期日
 rb = menu.login_channel(client, "13800000001", True, "小程序 1,5", TARGET,
-                        "测试号", graph="BBBB", sms="222222", interactive=False, runs=5)
+                        "测试号", graph="BBBB", sms="222222", interactive=False,
+                        expires="2026-12-31")
 check("第一轮失败", ra[0], False)
 check("第二轮仍成功", rb[0], True)
 disk = json.load(open(TARGET, encoding="utf-8"))

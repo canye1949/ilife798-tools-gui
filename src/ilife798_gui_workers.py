@@ -334,12 +334,13 @@ class LoginWorker(QThread):
 
 
 def save_login(phone: str, uid: str, token: str, is_mini: bool, target: str,
-               name: str = "", runs: Optional[int] = None,
-               require_runs: bool = True) -> Dict[str, object]:
+               name: str = "", expires: str = "",
+               require_expiry: bool = True) -> Dict[str, object]:
     """把登录结果写进账号库（同 uid 覆盖旧 token，写前留 .bak）。
 
-    runs 是这个号的配额：新账号必须给（require_runs=True 时缺了会抛
-    store.QuotaRequired），老账号传 None 就保留文件里原有的次数。
+    expires 是这个号的配额（只有到期日）：新账号必须给（require_expiry=True 时缺了会抛
+    store.QuotaRequired），老账号传空串就保留文件里原有的到期日。
+    次数配额已废弃，迁移见 ilife798_quota.migrate_runs_to_expiry。
     """
     entries = store.read_entries(target)
     action = store.upsert_entry(
@@ -348,9 +349,9 @@ def save_login(phone: str, uid: str, token: str, is_mini: bool, target: str,
         uid,
         "" if is_mini else token,
         token if is_mini else "",
-        runs=runs,
+        expires=expires,
         overwrite=True,
-        require_runs=require_runs,
+        require_expiry=require_expiry,
     )
     store.save_entries(target, entries)
     return {"action": action, "count": len(entries), "path": target}

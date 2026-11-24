@@ -21,7 +21,7 @@ import os
 import shutil
 from typing import Dict, List, Optional
 
-from ilife798_quota import EXPIRY_FIELD, RUNS_FIELD, quota_text
+from ilife798_quota import EXPIRY_FIELD, LAST_RUN_FIELD, quota_text
 
 # 登录/录入默认写这里：和账号库是同一个文件，跑批不用再拼第二个来源。
 # 老的 C:/ilife798/extra.json 仍然被启动器认（没有 accounts.json 时它顶上来），
@@ -77,7 +77,7 @@ def find_entry(entries: List[Dict[str, object]], uid: str) -> Optional[Dict[str,
 
 
 class QuotaRequired(ValueError):
-    """新增账号没给可运行次数 —— 以前这种情况会写出一条「次数不限」的号。"""
+    """新增账号没给到期日 —— 以前这种情况会写出一条「不过期」的号。"""
 
 
 def upsert_entry(
@@ -87,9 +87,8 @@ def upsert_entry(
     app_token: str,
     mini_token: str,
     expires: str = "",
-    runs: Optional[int] = None,
     overwrite: bool = False,
-    require_runs: bool = True,
+    require_expiry: bool = True,
 ) -> str:
     """同 uid 合并、新 uid 追加，返回 added / merged / updated。
 
@@ -97,11 +96,14 @@ def upsert_entry(
     overwrite=True（登录用）：本次拿到的非空 token 直接覆盖 —— 重新登录通常就是旧 token 失效了，
     留在文件里只会让跑批一直报会话过期。
 
-    expires 非空时写入/刷到期日；runs 非 None 时写可运行次数；传空/None 不动已有值。
+    expires 非空时写入/刷到期日；传空不动已有值（改配额走 set_quota）。
 
-    require_runs=True（默认）：**新增**条目必须带 runs，否则抛 QuotaRequired。
-    合并已有条目不受影响（老号重登不会因为没填次数就报错，也不会把原有次数抹掉）。
-    确实要建一条不限次数的号，调用方显式传 require_runs=False（对应 --allow-unlimited）。
+    require_expiry=True（默认）：**新增**条目必须带 expires，否则抛 QuotaRequired。
+    合并已有条目不受影响（老号重登不会因为没填到期日就报错，也不会把原有到期日抹掉）。
+    确实要建一条不过期的号，调用方显式传 require_expiry=False（对应 --allow-unlimited）。
+
+    次数配额（runs_left）已经彻底删掉：配额只有到期日一个维度，外加 last_run 记录
+    「今天跑过没有」，跑批按一天一次过滤。
     """
     uid = (uid or "").strip()
     app_token = (app_token or "").strip()
@@ -123,13 +125,11 @@ def upsert_entry(
             touched = True
         if expires:
             existing[EXPIRY_FIELD] = expires
-        if runs is not None:
-            existing[RUNS_FIELD] = runs
         return "updated" if (touched and overwrite) else "merged"
 
-    if require_runs and runs is None:
+    if require_expiry and not expires:
         raise QuotaRequired(
-            "新账号必须给可运行次数（runs_left）：%s" % (name or uid)
+            "新账号必须给到期日（expires_at）：%s" % (name or uid)
         )
 
     record: Dict[str, object] = {
@@ -140,8 +140,6 @@ def upsert_entry(
     }
     if expires:
         record[EXPIRY_FIELD] = expires
-    if runs is not None:
-        record[RUNS_FIELD] = runs
     entries.append(record)
     return "added"
 
@@ -224,19 +222,17 @@ def delete_entries(path: str, key: str, dry_run: bool = False) -> Dict[str, obje
 def set_quota(
     path: str,
     key: str,
-    runs: Optional[int] = None,
     expires: Optional[str] = None,
     clear: bool = False,
     dry_run: bool = False,
 ) -> Dict[str, object]:
-    """改某个账号的配额：runs_left / expires_at。匹配顺序同 delete_entries。
+    """改某个账号的配额：只有到期日 expires_at。匹配顺序同 delete_entries。
 
-    clear=True    把两个字段都删掉 = 次数不限、不过期（此时忽略 runs / expires）
-    runs 非 None  写可运行次数；<= 0 表示已用完，下次启动或跑批清理时会删掉该账号
-    expires 非空  写到期日（YYYY-MM-DD；写法解析交给 ilife798_quota.parse_* 做）
-    三个都不给    不改任何东西（changed=False）—— 别让「确认框里直接回车」把配额清空
+    clear=True    清空到期日 = 不过期（忽略 expires）
+    expires 非空  写到期日（YYYY-MM-DD；写法解析交给 ilife798_quota.parse_expiry 做）
+    都不给        不改任何东西（changed=False）—— 别让「确认框里直接回车」把配额清空
 
-    只改填了的那一项：给了次数就保留到期日，给了日期就保留次数。
+    次数配额（runs_left）已删除；顺手把残留的 runs_left 一并清掉，避免老字段继续误导。
     写前留 .bak。返回 {"path","matched":[名字],"uids":[...],"phones":[...],"changed",
     "before":[...],"after":[...],"dry_run"}。
     phones 是原始手机号（可能为空串），调用方用 phone_display_value 打成「手机号优先、
@@ -246,7 +242,7 @@ def set_quota(
         "path": path, "matched": [], "uids": [], "phones": [], "changed": False,
         "before": [], "after": [], "dry_run": bool(dry_run),
     }
-    if not clear and runs is None and not str(expires or "").strip():
+    if not clear and not str(expires or "").strip():
         return result
     path = os.path.normpath(path)
     entries = read_entries(path)
@@ -259,14 +255,11 @@ def set_quota(
         result["uids"].append(str(entry.get("uid") or ""))
         result["phones"].append(str(entry.get("phone") or ""))
         result["before"].append(quota_text(entry))
+        entry.pop("runs_left", None)
         if clear:
-            entry.pop(RUNS_FIELD, None)
             entry.pop(EXPIRY_FIELD, None)
         else:
-            if runs is not None:
-                entry[RUNS_FIELD] = int(runs)
-            if str(expires or "").strip():
-                entry[EXPIRY_FIELD] = str(expires).strip()
+            entry[EXPIRY_FIELD] = str(expires).strip()
         result["after"].append(quota_text(entry))
         result["changed"] = True
     if result["changed"] and not dry_run:

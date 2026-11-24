@@ -818,32 +818,34 @@ def cmd_login(args):
         print("\n[错误] 读不了 %s：%s（token 未保存）" % (path, exc))
         return 1
     before = store.find_entry(entries, result["uid"])
-    # 配额：新账号必须显式给次数；老账号沿用原值（不重填、不覆盖）
-    runs = None
-    raw_runs = str(getattr(args, "runs", "") or "").strip()
+    # 配额：只有到期日一个维度。新账号必须显式给；老账号沿用原值（不重填、不覆盖）
+    expires = str(getattr(args, "expires", "") or "").strip()
     allow_unlimited = bool(getattr(args, "allow_unlimited", False))
-    # uid 或手机号任一命中就算老号：老号重登不该被要求重填次数
+    # uid 或手机号任一命中就算老号：老号重登不该被要求重填到期日
     known = before is not None or any(
         str(item.get("phone") or "").strip() == str(args.phone).strip()
         or str(item.get("name") or "").strip() == str(args.phone).strip()
         for item in entries
     )
-    if raw_runs:
+    if expires:
         try:
-            runs = int(raw_runs)
-        except ValueError:
-            print("\n[错误] --runs 要填整数，例如 --runs 5（token 未保存）")
-            return 1
-        if runs <= 0:
-            print("\n[错误] --runs 要大于 0（1 以上；要建不限次数的号请加 --allow-unlimited）")
-            return 1
-        print("配额：可跑 %d 轮（每跑一次批量扣 1，扣完删除该账号）" % runs)
+            import ilife798_quota as quota
+        except Exception:
+            quota = None
+        if quota is not None:
+            ok_exp, normalized, note = quota.parse_expiry(expires)
+            if not ok_exp:
+                print("\n[错误] 到期日没看懂：%s（token 未保存）" % note)
+                return 1
+            expires = normalized
+            print("配额：到期 %s（%s），到期后删除该账号" % (expires, note))
     elif allow_unlimited:
-        print("配额：次数不限（--allow-unlimited 显式放行）")
+        expires = ""
+        print("配额：不过期（--allow-unlimited 显式放行）")
     elif known:
-        print("配额：沿用该账号原有的次数（老号重登不重填）")
+        print("配额：沿用该账号原有的到期日（老号重登不重填）")
     else:
-        print("\n[错误] 新账号必须给 --runs N（或 --allow-unlimited）：uid=%s 不在 %s 里"
+        print("\n[错误] 新账号必须给 --expires 日期（或 --allow-unlimited）：uid=%s 不在 %s 里"
               % (result["uid"], path))
         return 1
     try:
@@ -853,13 +855,12 @@ def cmd_login(args):
             result["uid"],
             "" if args.mini else result["token"],
             result["token"] if args.mini else "",
-            expires=getattr(args, "expires", "") or "",
-            runs=runs,
+            expires=expires,
             overwrite=True,
-            require_runs=not allow_unlimited,
+            require_expiry=not allow_unlimited,
         )
     except store.QuotaRequired as exc:
-        print("\n[错误] 新账号必须给 --runs N：%s（token 未保存）" % exc)
+        print("\n[错误] 新账号必须给 --expires 日期：%s（token 未保存）" % exc)
         return 1
     try:
         saved = store.save_entries(path, entries)
@@ -945,6 +946,21 @@ def cmd_run(args):
         log("警告：缺少 %s，对应通道的 score-send 会验签失败" % "、".join(missing))
 
     accounts = load_accounts(args.accounts, args.import_backup, args.names)
+    # 一天一次：今天已经跑过的账号本轮跳过（配额 = 到期日 + 每天一次）
+    try:
+        import ilife798_quota as quota
+        ran = set(quota.filter_ran_today(list(args.accounts or []),
+                                         [str(a.get("uid") or "") for a in accounts]))
+    except Exception as exc:
+        ran = set()
+        log("配额模块不可用，跳过「今天已跑」过滤：%s" % exc)
+    if ran:
+        skipped = [a["name"] for a in accounts if str(a.get("uid") or "") in ran]
+        log("今天已经跑过，跳过 %d 个：%s（明天再跑）" % (len(skipped), "、".join(skipped)))
+        accounts = [a for a in accounts if str(a.get("uid") or "") not in ran]
+        if not accounts:
+            log("本轮没有可跑账号：全部都在今天跑过了")
+            return 0
     log("载入 %d 个账号：%s" % (len(accounts), "、".join(a["name"] for a in accounts)))
     for a in accounts:
         log("  %s  uid=%s  通道=%s" % (a["name"], a["uid"],
@@ -984,6 +1000,16 @@ def cmd_run(args):
         total += int(r.get("gained") or 0)
         print("%s：%s" % (r["name"], r["message"]))
     print("合计：%d 分" % total)
+
+    if not args.dry_run and results:
+        try:
+            import ilife798_quota as quota
+            marked = quota.mark_ran(list(args.accounts or []),
+                                    [str(r.get("uid") or "") for r in results])
+            if marked["marked"]:
+                print("记下今天已跑 %d 个（明天自动恢复）" % len(marked["marked"]))
+        except Exception as exc:
+            log("记录今天已跑失败：%s" % exc)
     return 0
 
 
@@ -1042,10 +1068,10 @@ def main(argv):
     s1.add_argument("--mini", action="store_true", help="走小程序通道 1,5（积分登录）")
     s1.add_argument("--file", default="", help="登录成功后写入的账号文件，默认 C:/ilife798/accounts.json（账号库）")
     s1.add_argument("--name", default="", help="账号显示名，默认用手机号")
-    s1.add_argument("--expires", default="", help="凭证到期日（2026-12-31 / +30d），到期自动删除")
-    s1.add_argument("--runs", default="", help="可运行次数（新账号必填，如 5），每跑一次批量扣 1")
+    s1.add_argument("--expires", default="",
+                    help="到期日（新账号必填：2026-12-31 / 30 = 30 天 / +30d），到期自动删除")
     s1.add_argument("--allow-unlimited", dest="allow_unlimited", action="store_true",
-                    help="显式写入「次数不限」（默认新账号必须给 --runs）")
+                    help="显式写入「不过期」（默认新账号必须给 --expires）")
     s1.add_argument("--no-save", action="store_true", help="只打印 token，不写文件")
     s1.set_defaults(func=cmd_login)
 

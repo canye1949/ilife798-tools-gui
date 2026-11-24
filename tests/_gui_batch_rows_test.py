@@ -5,8 +5,11 @@
 sig_account_done 一次没发，表格永远空白。
 这里直接把 _run_one 打桩（不联网），点「开始跑批」，pump 事件，断言表格出行。
 """
+import datetime
+import json
 import os
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -44,6 +47,18 @@ apply_theme(app)
 
 DEMO = os.path.join(HERE, "..", "samples", "demo-accounts.json")
 
+# 跑批用例单独造一份「今天都没跑过」的账号表：demo-accounts.json 里有两个号
+# 故意标了今天跑过（给账号页的「今日」列用），拿它跑批会被一天一次过滤掉。
+TMP = tempfile.mkdtemp()
+FOUR = os.path.join(TMP, "accounts.json")
+with open(FOUR, "w", encoding="utf-8") as handle:
+    json.dump([
+        {"name": "甲", "uid": "u-1", "app_token": "t1", "expires_at": "2027-01-31", "last_run": "2026-11-20"},
+        {"name": "乙", "uid": "u-2", "app_token": "t2", "expires_at": "2027-01-31"},
+        {"name": "丙", "uid": "u-3", "mini_token": "t3"},
+        {"name": "丁", "uid": "u-4", "app_token": "t4", "mini_token": "t4b"},
+    ], handle, ensure_ascii=False)
+
 
 def pump(ms):
     end = time.time() + ms / 1000.0
@@ -78,7 +93,7 @@ try:
     real_factory = workers.make_client_factory
     workers.make_client_factory = lambda: (lambda account: None)
 
-    page = pages.BatchPage(DEMO)
+    page = pages.BatchPage(FOUR)
     page.resize(1100, 700)
     page.show()
     pump(80)
@@ -131,6 +146,27 @@ try:
     check("兜底行有账号名", page2.result_table.item(0, 0).text(), "兜底A")
     check("兜底行有状态", page2.result_table.item(1, 2).text(), "成功")
     page2.close()
+
+    # 一天一次：今天跑过的号不进本轮，跑完的号写回 last_run
+    today = datetime.date.today().isoformat()
+    TODAY_FILE = os.path.join(tempfile.mkdtemp(), "accounts.json")
+    with open(TODAY_FILE, "w", encoding="utf-8") as handle:
+        json.dump([
+            {"name": "今天跑过", "uid": "u-run", "app_token": "t", "last_run": today},
+            {"name": "今天没跑", "uid": "u-idle", "app_token": "t"},
+        ], handle, ensure_ascii=False)
+    page4 = pages.BatchPage(TODAY_FILE)
+    page4.show()
+    pump(80)
+    page4.start_button.click()
+    pump(900)
+    check("今天跑过的号被跳过", page4.result_table.rowCount(), 1)
+    check("跑的是今天没跑的号", page4.result_table.item(0, 0).text(), "今天没跑")
+    with open(TODAY_FILE, encoding="utf-8") as handle:
+        after = {item["name"]: item for item in json.load(handle)}
+    check("跑完写回 last_run", after["今天没跑"].get("last_run"), today)
+    check("今天跑过的 last_run 不变", after["今天跑过"].get("last_run"), today)
+    page4.close()
 
     page.close()
 finally:

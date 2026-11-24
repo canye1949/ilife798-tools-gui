@@ -88,7 +88,7 @@ CI 同一条流程：推 main → 装依赖 → PyInstaller 打包 → 跑 `--sm
 - **线程不碰控件**：业务函数只 emit 信号，界面在主线程更新；跑批的停止走 `StopToken`，和 CLI 同一条取消路径。
 - **表格用 `QTableWidget` 够用**：账号几十到几百行、结果每轮一行，没必要上 Model/View；刷新整表时先 `setUpdatesEnabled(False)`。
 - **日志是唯一的输出口**：`print` 的 CLI 输出被 `ScriptWorker` 逐行接管，颜色按 `ok / warn / err` 分。
-- **配额列直接读原始 JSON**：`load_accounts()` 只保留 uid/token，`runs_left` / `expires_at` 会被丢掉，所以页面另外读一份原始条目按 uid 合并。
+- **配额列直接读原始 JSON**：`load_accounts()` 只保留 uid/token，`expires_at` / `last_run` 会被丢掉，所以页面另外读一份原始条目按 uid 合并。
 
 ### 已知取舍
 
@@ -100,7 +100,7 @@ CI 同一条流程：推 main → 装依赖 → PyInstaller 打包 → 跑 `--sm
 |---|---|
 | `src/ilife798_pc.py` | 主程序：签名协议、登录、任务合并、签到、跑任务、到账核验 |
 | `src/ilife798_batch.py` | 多账号批量：账号级并发 / 串行、停止、限额、报告 |
-| `src/ilife798_quota.py` | 账号配额：可运行次数 `runs_left` 与到期日 `expires_at` |
+| `src/ilife798_quota.py` | 账号配额：只有到期日 `expires_at` + 每天一次 `last_run`；老次数配额走 `migrate-runs` 折算 |
 | `src/ilife798_store.py` | 账号文件读写：按 uid 合并 / 覆盖 token、原子落盘、写前留 `.bak` |
 | `src/ilife798_reports.py` | 报告落盘与保留份数 |
 | `src/ilife798_balance.py` | 积分基线：跑批结束自动对比上次 `totalScore` 算增量（UP / SAME / DOWN / NEW / ERROR） |
@@ -242,21 +242,35 @@ bash tests/run_tests.sh                # 与 CI 完全一致的测试入口（�
 
 ```json
 [
-  {"name": "账号A", "uid": "652663612", "app_token": "…", "mini_token": "…", "runs_left": 5},
-  {"name": "账号B", "uid": "652663613", "app_token": "", "mini_token": "…", "runs_left": 3, "expires_at": "2026-12-31"}
+  {"name": "账号A", "uid": "652663612", "app_token": "…", "mini_token": "…", "expires_at": "2026-12-31"},
+  {"name": "账号B", "uid": "652663613", "app_token": "", "mini_token": "…", "expires_at": "2026-11-26", "last_run": "2026-11-24"}
 ]
 ```
 
-`runs_left` 每跑一轮扣 1，扣到 0 自动删除该账号；`expires_at` 到期同样删除。
+`expires_at` 到期当天 23:59:59 之后，该账号连同凭证一起删除；
+`last_run` 记录「最后一次跑批是哪天」，同一账号**每天最多跑一次**，第二天自动恢复。
 
-**配额规则（2026-11-23 起）**
+**配额规则（2026-11-24 起：只按日期算，次数制已废弃）**
 
 | 场景 | 行为 |
 |---|---|
-| 录入 / 登录**新账号** | 必须手动给次数（1 以上的整数）；不给就拒写，不再默认不限 |
-| 老账号重登 / 补另一通道 | 沿用文件里原有的 `runs_left`，不用重填，也不会被抹掉 |
-| 确实要建一条不限次数的号 | 显式加 `--allow-unlimited`（GUI 里是老号清空次数那一路） |
-| 存量没写 `runs_left` 的老数据 | 按旧语义当作不限，跑批照常；想收紧就用「改配额」填上数字 |
+| 配额维度 | 只有到期日 `expires_at`；`runs_left` 字段不再写入，读到时迁移 |
+| 跑批频率 | 一天一次：`last_run == 今天` 的账号本轮直接跳过（dry-run 不写 `last_run`） |
+| 录入 / 登录**新账号** | 必须给到期日（`2026-12-31` / `30`=30 天 / `+30d`）；不给就拒写 |
+| 老账号重登 / 补另一通道 | 沿用文件里原有的 `expires_at`，不用重填，也不会被抹掉 |
+| 确实要建一条不过期的号 | 显式加 `--allow-unlimited`（GUI 是老号留空那一路） |
+| 存量 `runs_left` 老数据 | `migrate-runs` 一次性折算：N 次 = 今天起 N 天，折完删字段；`runs_left <= 0` 的号直接删 |
+
+**把次数配额折算成到期日**
+
+```bash
+python src/ilife798_menu.py migrate-runs --dry-run   # 先看折算表
+python src/ilife798_menu.py migrate-runs             # 落盘（写前留 .bak）
+# 启动器每次启动也会自动跑一遍迁移 + 到期清理
+```
+
+折算规则：`runs_left = N` ⇒ 到期日 = 今天 + (N-1)，即「今天起还能跑 N 天」；
+原本已有更晚的 `expires_at` 时保留更晚的那个。
 
 ## 手机号登录（自动保存 token）
 
@@ -267,10 +281,10 @@ python src/ilife798_pc.py login --phone 13800000000
 # 小程序通道 1,5
 python src/ilife798_pc.py login --phone 13800000000 --mini
 
-# 新号必须给次数（不给会被拒，退出码 1）
-python src/ilife798_pc.py login --phone 13800000000 --runs 5
+# 新号必须给到期日（不给会被拒，退出码 1）；30 = 30 天
+python src/ilife798_pc.py login --phone 13800000000 --expires 30
 
-# 显式建一条不限次数的号
+# 显式建一条不过期的号
 python src/ilife798_pc.py login --phone 13800000000 --allow-unlimited
 
 # 只打印、不写文件
@@ -310,10 +324,10 @@ python src/ilife798_pc.py login --phone 13800000000 --no-save
 |---|---|
 | `[1] 清单` | 不联网，只列 uid / 通道 / 手机，秒开 |
 | `[2] 清单 + 余额` | 联网查**可用积分**和**钱包合计**（每号两个只读 GET，先打 `查询中 n/总` 进度），默认项 |
-| `[3] 配额与到期` | 剩余次数 / 到期日，可清理用完的账号 |
+| `[3] 配额与到期` | 到期日 + 今天跑没跑，可清理到期账号 |
 | `[4] 积分与余额明细` | 可用/累计积分 + 钱包明细，能只查指定号、落 JSON / 报告 |
-| `[5] 录入账号` | 手工填 token → `accounts.json`（同 uid 只补空字段），**必须填可运行次数** |
-| `[6] 登录账号` | 手机号登录，token **自动写进 `accounts.json`**（同 uid 覆盖旧值）；新号必填次数，老号留空沿用原值 |
+| `[5] 录入账号` | 手工填 token → `accounts.json`（同 uid 只补空字段），**必须填到期日** |
+| `[6] 登录账号` | 手机号登录，token **自动写进 `accounts.json`**（同 uid 覆盖旧值）；新号必填到期日，老号留空沿用原值 |
 | `[7] 通道管理` | 给某个号补 App / 小程序 token，或只删掉指定的一条通道（另一条不动） |
 | `[8] 删除账号` | 按序号删掉一个号（token 一起删，删前确认，旧文件留 `.bak`） |
 | `[9] 换账号源` | 多个文件用逗号分隔；换完一级菜单顶部显示的源同步更新 |
@@ -355,6 +369,35 @@ gh release create v2026.11.24-20 ilife798-tools-*.zip ilife798-exe-*-win64.zip \
 - 未读数只统计「窗没打开时」新增的行，打开即清零。
 - 增量列在跑批过程中显示 `-`，结束后按 uid 回填「上次 / 增量」两列，行序不变。
 - 导出日志仍在日志窗标题栏（写进报告目录的 `gui-log.txt`）。
+
+## 配额（2026-11-24 起：只按日期，一天一次）
+
+配额只有一个维度：**到期日**。次数（`runs_left`）已经删掉，从代码到界面都不再出现。
+
+| 字段 | 含义 | 谁写 |
+|---|---|---|
+| `expires_at` | 到期日 `YYYY-MM-DD`，当天 23:59:59 后账号连同凭证一起删除；空/缺省 = 不过期 | 登录、录入、改配额、`migrate-runs` |
+| `last_run` | 最后一次真正跑批的日期 `YYYY-MM-DD`；等于今天时本轮跳过 | 跑批结束（dry-run 不写） |
+
+一天一次的判定点在跑批入口（CLI `ilife798_batch.py run`、控制台 `[r]`、GUI「开始跑批」）：
+先按 `last_run` 摘掉今天跑过的号，全部跑过就直接返回「明天再来」；真实跑完后把这批 uid 的
+`last_run` 写成今天。第二天 `last_run` 不等于今天，账号自动恢复可跑。
+
+**折算老数据**
+
+```bash
+python src/ilife798_menu.py migrate-runs --dry-run   # 先看折算表（次数 → 到期日）
+python src/ilife798_menu.py migrate-runs             # 落盘，写前留 .bak
+```
+
+| 老数据 | 折算 |
+|---|---|
+| `runs_left = 21` | 到期日 = 今天 + 20 天（今天算第 1 天，共 21 天） |
+| `runs_left = 0`（老语义「已用完」） | 直接删掉该账号 |
+| 同时有 `runs_left` 与 `expires_at` | 取更晚的那个日期 |
+| 只有 `expires_at` | 原样保留 |
+
+启动器 `purge_on_start` 每次启动也会先跑一遍迁移再清到期账号，所以老文件不用手动处理。
 
 ## 通道配置（App 1,1 / 小程序 1,5）
 
@@ -406,7 +449,7 @@ python src/ilife798_menu.py channel --name 13800000001 --clear app --dry-run
 | GUI | 账号页「改通道」 | 两条通道各一个输入框 + 每行一个「手机号登录」按钮，点「删除这条」清掉该通道，保存时一起落盘 |
 
 通道名可以写 `app` / `mini` / `1,1` / `1,5` / `小程序` / `both`，大小写不敏感。
-删除只清那一个字段，配额（`runs_left` / `expires_at`）、备注、手机号都不动；写前照例留 `.bak`。
+删除只清那一个字段，配额（`expires_at` / `last_run`）、备注、手机号都不动；写前照例留 `.bak`。
 
 ## 查积分与钱包余额
 

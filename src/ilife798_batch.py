@@ -1062,6 +1062,21 @@ def cmd_run(args) -> int:
         raise SystemExit("至少给一个账号来源：--source / --accounts / --import-backup")
 
     accounts = load_accounts(files, backups, args.names)
+    # 一天一次：今天已经跑过的账号本轮直接跳过（last_run 由上一轮跑完写回）
+    try:
+        import ilife798_quota as quota
+        ran = set(quota.filter_ran_today(files, [str(a.get("uid") or "") for a in accounts]))
+    except Exception as exc:
+        ran = set()
+        log("配额模块不可用，跳过「今天已跑」过滤：%s" % exc)
+    if ran:
+        skipped_names = [label_of(a) for a in accounts if str(a.get("uid") or "") in ran]
+        log("今天已经跑过，跳过 %d 个：%s（明天再跑一次即可）"
+            % (len(skipped_names), "、".join(skipped_names)))
+        accounts = [a for a in accounts if str(a.get("uid") or "") not in ran]
+        if not accounts:
+            log("本轮没有可跑账号：全部都在今天跑过了（配额按天算，一天一次）")
+            return 0
     log("载入 %d 个账号：%s" % (len(accounts), "、".join(label_of(a) for a in accounts)))
     for account in accounts:
         channels = "+".join(name for name, key in (("App", "app_token"), ("小程序", "mini_token")) if account.get(key))
@@ -1125,7 +1140,7 @@ def cmd_run(args) -> int:
     print("合计：%d 分，耗时 %.1f 秒%s" % (total_gained, elapsed_ms / 1000.0, "，已停止" if stopped else ""))
 
     if not args.dry_run and results:
-        _consume_quota(args, results)
+        _mark_ran(files, results)
 
     if not args.dry_run and results and not args.no_balance_state:
         _report_points_delta(results, args.balance_state)
@@ -1330,23 +1345,21 @@ def cmd_accounts(args) -> int:
     return 0 if info.summarize(results)["failed"] == 0 else 1
 
 
-def _consume_quota(args, results):
-    """跑完一轮后扣「可运行次数」：用完的账号直接从文件里删掉（凭证一起消失）。
+def _mark_ran(paths, results):
+    """跑完一轮后记「今天跑过了」：只写 last_run，不动到期日、不动 token。
 
-    只在真实运行（非 dry-run）且确有账号跑过时调用；没有 runs_left 字段的账号不受影响。
+    只在真实运行（非 dry-run）且确有账号跑过时调用。
+    配额是纯日期制（到期日 + 一天一次），这里不再扣次数、也不再删账号。
     """
     try:
         import ilife798_quota as quota
     except Exception as exc:
-        log("配额模块不可用，跳过扣次数：%s" % exc)
+        log("配额模块不可用，跳过记录今天已跑：%s" % exc)
         return
-    paths = list(args.accounts or []) + list(args.import_backup or [])
     uids = [str(getattr(item, "uid", "") or "") for item in results]
-    report = quota.consume_runs(paths, uids, 1)
-    for label, left in report["decayed"]:
-        log("%s 剩余次数 %d" % (label, left))
-    for label in report["removed"]:
-        log("%s 次数已用完，凭证已删除" % label)
+    report = quota.mark_ran(list(paths or []), uids)
+    for label in report["marked"]:
+        log("%s 记下今天已跑（明天自动恢复）" % label)
 
 
 def cmd_selftest(_args) -> int:
