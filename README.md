@@ -324,6 +324,25 @@ python src/ilife798_pc.py login --phone 13800000000 --no-save
 查询失败不影响看号：那一行备注列写原因，整批都失败就退化成纯清单。
 老的快捷键 `[e]` / `[q]` / `[l]` / `[d]` / `[s]` 已并入这里，按了会提示改按 `[3]`，不会静默执行也不会退出。
 
+## 本地构建与发版
+
+```bash
+cd publish/ilife798-pc
+bash tests/run_tests.sh                                    # 23 项离线测试
+python -m PyInstaller --clean --noconfirm ilife798_gui.spec  # 出 dist/ILife798/ILife798.exe
+./dist/ILife798/ILife798.exe --smoke smoke.png             # status=OK 才算打包成功
+git push origin main                                       # push 触发 release.yml 自动发版
+```
+
+`release.yml` 每次 push 到 `main` 都会：跑 selftest → 打 `ilife798-tools-<tag>.zip`（启动脚本 + 源码）→
+PyInstaller 打 `ilife798-exe-<tag>-win64.zip` → `--smoke` 自检 → `gh release create`。
+本地手动发版：
+
+```bash
+gh release create v2026.11.24-20 ilife798-tools-*.zip ilife798-exe-*-win64.zip \
+  --title v2026.11.24-20 --notes "改动摘要"
+```
+
 ## 界面布局（2026-11-23 起）
 
 | 变化 | 以前 | 现在 |
