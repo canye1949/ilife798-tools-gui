@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 
 import ilife798_balance as balance
 import ilife798_batch as batch
+import ilife798_power as power
 import ilife798_reports as reports
 import ilife798_store as store
 from ilife798_gui_theme import PALETTE, mono_font
@@ -77,11 +78,14 @@ class BatchPage(QWidget):
     def __init__(self, source: str = "", parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.source = source
+        self.settings = QSettings("ilife798", "gui")
         self.worker: Optional[BatchWorker] = None
         self.results: List[object] = []
         self._started_at = 0.0
         self._total = 0
         self._done = 0
+        self._dry_run = False
+        self._shutdown_after = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 22, 24, 18)
@@ -146,6 +150,20 @@ class BatchPage(QWidget):
         self.stop_button.clicked.connect(self.stop_batch)
         option_row.addWidget(self.stop_button)
         config.add_layout(option_row)
+
+        # 跑完关机：勾选状态记在 QSettings 里，下次打开还在；
+        # 一轮跑批中取消勾选 = 本轮不关机（已跑一半再勾上不会追加，避免误关）。
+        power_row = QHBoxLayout()
+        power_row.setSpacing(8)
+        self.shutdown_check = QCheckBox("跑完自动关机")
+        self.shutdown_check.setChecked(bool(self.settings.value("shutdown_after_batch", False, bool)))
+        self.shutdown_check.setToolTip(power.describe(power.DEFAULT_DELAY_SECONDS))
+        power_row.addWidget(self.shutdown_check)
+        self.shutdown_hint = QLabel(power.describe(power.DEFAULT_DELAY_SECONDS) + "；被停止 / dry-run 不关")
+        self.shutdown_hint.setObjectName("CardHint")
+        power_row.addWidget(self.shutdown_hint)
+        power_row.addStretch(1)
+        config.add_layout(power_row)
 
         progress_row = QHBoxLayout()
         progress_row.setSpacing(10)
@@ -250,6 +268,9 @@ class BatchPage(QWidget):
         mode = "parallel" if self.mode_combo.currentIndex() == 0 else "sequential"
         dry = self.dry_check.isChecked()
         self._dry_run = bool(dry)
+        # 本轮要不要关机以「开跑那一刻」的勾选为准；跑批中取消勾选仍然能拦住它
+        self._shutdown_after = bool(self.shutdown_check.isChecked())
+        self.settings.setValue("shutdown_after_batch", self._shutdown_after)
         worker = BatchWorker(
             accounts,
             workers=self.workers_spin.value(),
@@ -381,6 +402,43 @@ class BatchPage(QWidget):
                      ("%+d" % delta) if delta is not None else "-", tone)
 
     def on_done(self, results, stopped: bool, error: str) -> None:
+        try:
+            self._handle_done(results, stopped, error)
+        finally:
+            # 关机放在最后：报告 / 增量 / 基线全部落盘后才安排，关机不打断任何落盘
+            self._shutdown_if_requested(stopped=stopped, error=error)
+
+    def _shutdown_if_requested(self, stopped: bool = False, error: str = "") -> None:
+        """跑完关机：只在本轮真的跑完时执行，关错了没法撤销。
+
+        跳过的情况一律写日志，别让用户以为「点了没反应」。
+        """
+        if not getattr(self, "_shutdown_after", False):
+            return
+        if not self.shutdown_check.isChecked():
+            self.sig_log.emit("已取消「跑完自动关机」：本轮不关机", "info")
+            return
+        if getattr(self, "_dry_run", False):
+            self.sig_log.emit("dry-run：不执行关机（真跑才会关）", "info")
+            return
+        if error:
+            self.sig_log.emit("跑批出错，不自动关机", "warn")
+            return
+        if stopped:
+            self.sig_log.emit("本轮是被停止的，不自动关机（确实要关：shutdown /s /t 60）", "warn")
+            return
+        if not self.results:
+            self.sig_log.emit("本轮一个号都没跑，不自动关机", "warn")
+            return
+        result = power.shutdown(power.DEFAULT_DELAY_SECONDS, log=lambda message: self.sig_log.emit(message, "warn"))
+        if result.get("ok"):
+            self.sig_status.emit("已安排关机")
+            self.sig_log.emit("跑批结束 → 已在 %d 秒后关机（取消：shutdown /a）"
+                              % power.DEFAULT_DELAY_SECONDS, "warn")
+        else:
+            self.sig_log.emit("自动关机失败：%s" % result.get("error"), "err")
+
+    def _handle_done(self, results, stopped: bool, error: str) -> None:
         self.start_button.setEnabled(True)
         self.stop_button.setEnabled(False)
         elapsed = time.time() - self._started_at

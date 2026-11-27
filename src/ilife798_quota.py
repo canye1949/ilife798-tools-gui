@@ -166,18 +166,20 @@ def parse_required_expiry(text: str, base: Optional[datetime] = None) -> tuple:
     return True, expires, "到期 %s（%s）" % (expires, note)
 
 
-def resolve_expiry(text: str, allow_unlimited: bool = False) -> tuple:
+def resolve_expiry(text: str, allow_unlimited: bool = False,
+                   base: Optional[datetime] = None) -> tuple:
     """命令行参数 → (ok, expires 或 "", 说明)。
 
     allow_unlimited=True 时，空文本才被解释成「不过期」；
     默认空文本 = 少填了配额，直接判失败。
+    base 只给测试用（固定「今天」），命令行不传就是真实今天。
     """
     raw = (text or "").strip()
     if not raw:
         if allow_unlimited:
             return True, "", "不过期（显式放行）"
         return False, "", "缺配额：请给 --expires 2026-12-31（或 --expires 30 = 30 天）"
-    return parse_required_expiry(raw)
+    return parse_required_expiry(raw, base)
 
 
 def ask_required_expiry(prompt_fn, prompt: str = "到期日（必填：2026-12-31 / +30d / 30 天）",
@@ -247,11 +249,11 @@ def days_left(entry: Dict[str, object], now: Optional[datetime] = None) -> Optio
     return (deadline.date() - (now or datetime.now()).date()).days
 
 
-def expiry_text(entry: Dict[str, object]) -> str:
+def expiry_text(entry: Dict[str, object], now: Optional[datetime] = None) -> str:
     raw = str(entry.get(EXPIRY_FIELD) or "").strip()
     if not raw:
         return "不过期"
-    left = days_left(entry)
+    left = days_left(entry, now)
     if left is None:
         return raw
     if left < 0:
@@ -283,8 +285,10 @@ def ran_today(entry: Dict[str, object], now: Optional[datetime] = None) -> bool:
 
 
 def quota_text(entry: Dict[str, object], now: Optional[datetime] = None) -> str:
+    # now 必须一路传到 expiry_text：否则测试里固定「今天」只能改到「今日已跑/可跑」，
+    # 到期天数仍按真实日期算，跨一天就变成「已过期 N 天」。
     today_state = "今日已跑" if ran_today(entry, now) else "今日可跑"
-    return "%s · %s" % (expiry_text(entry), today_state)
+    return "%s · %s" % (expiry_text(entry, now), today_state)
 
 
 def is_dead(entry: Dict[str, object], now: Optional[datetime] = None) -> bool:

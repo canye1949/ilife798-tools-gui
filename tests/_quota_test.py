@@ -71,7 +71,7 @@ check("必填时空被拒", quota.parse_required_expiry("", NOW)[0], False)
 check("必填时给日期通过", quota.parse_required_expiry("2026-12-31", NOW)[:2], (True, "2026-12-31"))
 check("resolve 空 + 未放行 = 失败", quota.resolve_expiry("")[0], False)
 check("resolve 空 + 放行 = 不过期", quota.resolve_expiry("", allow_unlimited=True)[:2], (True, ""))
-check("resolve 给 20 = 20 天", quota.resolve_expiry("20", allow_unlimited=True)[:2][1], "2026-12-13")
+check("resolve 给 20 = 20 天", quota.resolve_expiry("20", allow_unlimited=True, base=NOW)[:2][1], "2026-12-13")
 
 print()
 print("== 到期判定 / 文案 ==")

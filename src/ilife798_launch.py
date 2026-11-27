@@ -238,6 +238,7 @@ def do_batch(source: str) -> None:
     except ValueError:
         workers = 3
     dry = ask("dry-run？y/n", "n").lower() in ("y", "yes", "是")
+    shutdown = ask("跑完自动关机？y/n", "n").lower() in ("y", "yes", "是")
     import ilife798_reports as reports
 
     report_dir = ask("报告目录", reports.resolve_dir())
@@ -250,6 +251,11 @@ def do_batch(source: str) -> None:
             "--workers", str(workers), "--reports-dir", report_dir, "--reports-keep", str(keep)]
     if dry:
         argv.append("--dry-run")
+    if shutdown:
+        if dry:
+            print(c("dry-run 不会关机，已忽略「跑完自动关机」", "33"))
+        else:
+            argv.append("--shutdown-after")
     print(c("执行：" + " ".join(argv[1:]), "90"), flush=True)
     code = subprocess.call(argv, cwd=HERE)
     if code:

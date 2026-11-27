@@ -31,7 +31,7 @@ ILife798 App「积分任务」链路的 PC 移植版：纯 Python 标准库，�
 
 | 页面 | 干什么 |
 |---|---|
-| **跑批** | 账号源 / 并发 / 串并模式 / dry-run / 轮次上限 → 开始·停止 → 结果表 + 积分增量表 + 四块汇总指标 |
+| **跑批** | 账号源 / 并发 / 串并模式 / dry-run / 轮次上限 / 跑完关机 → 开始·停止 → 结果表（本轮结果与积分增量合并）+ 四块汇总指标 |
 | **账号** | 清单（uid·通道·手机·配额·到期）+ 联网查可用积分与钱包 + 登录 / 改配额 / 复制 uid / 删除 |
 | **设置** | 默认账号源、报告目录与保留份数、probe 与 selftest 入口、版本与致敬 |
 
@@ -104,10 +104,11 @@ CI 同一条流程：推 main → 装依赖 → PyInstaller 打包 → 跑 `--sm
 | `src/ilife798_store.py` | 账号文件读写：按 uid 合并 / 覆盖 token、原子落盘、写前留 `.bak` |
 | `src/ilife798_reports.py` | 报告落盘与保留份数 |
 | `src/ilife798_balance.py` | 积分基线：跑批结束自动对比上次 `totalScore` 算增量（UP / SAME / DOWN / NEW / ERROR） |
+| `src/ilife798_power.py` | 跑完自动关机：按平台造关机命令、执行、dry-run 预览（CLI / 启动器 / GUI 共用） |
 | `src/ilife798_menu.py` | 交互式控制台（本机用） |
 | `src/ilife798_launch.py` | 统一启动器（本机用，Windows 友好） |
 | `src/accounts.example.json` | 账号配置模板 |
-| `tests/` | 离线测试：单元、mock 端到端、多账号并发、配额、登录轮次、积分增量 |
+| `tests/` | 离线测试：单元、mock 端到端、多账号并发、配额、登录轮次、积分增量、跑完关机 |
 | `src/ilife798_captcha_gui.py` | 验证码小窗（tkinter）：放大显示 + 输入框 + 换一张，默认方式 |
 | `src/ilife798_captcha.py` | 验证码终端渲染：纯标准库解 PNG + Otsu 二值化，无窗口时兜底 |
 | `src/ilife798_gui.py` | 图形界面入口（PySide6） |
@@ -564,6 +565,41 @@ python src/ilife798_menu.py delete --phone 1380000 --dry-run   # 先预览，不
 - 只在真跑（非 `--dry-run`）且确实有账号跑完时才算增量；`--no-balance-state` 连基线都不读写，只打印「汇总」；
 - 基线按 uid 索引，没拿到数的账号保留旧基线；基线文件路径可用 `--balance-state` 指定；
 - 基线写入是原子替换（`.tmp` + `os.replace`），中途被杀不会留下半个 JSON。
+
+## 跑完自动关机（2026-11-28 起）
+
+「点一下、跑完自己关」：跑批**全部收尾之后**（报告、积分增量、基线都写完）再安排关机。
+Windows 走 `shutdown /s /t 60 /c "…"`，倒计时默认 60 秒，反悔就 `shutdown /a`。
+
+```bash
+# 跑完关机（默认倒计时 60 秒）
+python src/ilife798_batch.py run --source C:/ilife798/accounts.json --shutdown-after
+
+# 自定义倒计时（秒，0 = 立刻关）
+python src/ilife798_batch.py run --source C:/ilife798/accounts.json --shutdown-after --shutdown-delay 300
+
+# 只想看会执行什么命令：dry-run 不真关
+python src/ilife798_batch.py run --source C:/ilife798/accounts.json --shutdown-after --dry-run
+```
+
+三个入口：
+
+| 入口 | 怎么开 |
+|---|---|
+| 图形界面 | 跑批页「运行设置」里的 **跑完自动关机** 勾选框（记在 QSettings，下次打开还在） |
+| 启动器 | 菜单 [2] 快速跑批时会问「跑完自动关机？y/n」 |
+| 命令行 / Actions | `--shutdown-after`，配 `--shutdown-delay` 改倒计时 |
+
+只在这些条件下才关：**真跑完了，而且至少跑了一个号**。下面这些一律不关（日志会写明原因）：
+
+- 点了「停止」/ 出现 STOP 文件 —— 人还在机器前，别关；
+- `--dry-run` —— 没发写请求，不该关；
+- 跑批报错 / 会话过期；
+- 本轮一个号都没跑（比如今天都跑过了，账号全被过滤掉）；
+- 图形界面里跑批中**取消勾选**了（中途才勾上不会追加，下一轮生效）。
+
+平台差异：Windows `shutdown /s /t <秒>`（安排倒计时，`/a` 撤销）；Linux `systemctl poweroff`；
+macOS 走 System Events 关机；其它平台直接报「不支持」，不猜命令。
 
 ## 发版（每次更新自动 release）
 

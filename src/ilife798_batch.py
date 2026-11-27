@@ -41,6 +41,7 @@ TaskProgress.bodyLines(label)      TaskProgress.body_lines(label)
     python ilife798_batch.py run --source "backup.json,accounts.json"   # 自动识别，可混给
     python ilife798_batch.py run --accounts accounts.json --names 账号A,652663612 --dry-run
     python ilife798_batch.py run --accounts accounts.json --stop-file STOP --report out.json
+    python ilife798_batch.py run --accounts accounts.json --shutdown-after   # 跑完自动关机（默认倒计时 60s）
 
 accounts.json 与 ilife798_pc.py 完全一致：
     [
@@ -1076,6 +1077,8 @@ def cmd_run(args) -> int:
         accounts = [a for a in accounts if str(a.get("uid") or "") not in ran]
         if not accounts:
             log("本轮没有可跑账号：全部都在今天跑过了（配额按天算，一天一次）")
+            if args.shutdown_after:
+                log("本轮一个号都没跑，不自动关机（避免白关一次机器）")
             return 0
     log("载入 %d 个账号：%s" % (len(accounts), "、".join(label_of(a) for a in accounts)))
     for account in accounts:
@@ -1128,6 +1131,8 @@ def cmd_run(args) -> int:
         log("已停止：收到 Ctrl+C")
     except SessionExpired as exc:
         log("会话过期：%s" % exc)
+        if args.shutdown_after:
+            log("会话过期导致中断，不自动关机")
         return 1
 
     elapsed_ms = int(time.time() * 1000) - started_at
@@ -1146,6 +1151,7 @@ def cmd_run(args) -> int:
         _report_points_delta(results, args.balance_state)
 
     if args.no_report:
+        _shutdown_after_batch(args, stopped)
         return 0
 
     report = {
@@ -1174,6 +1180,7 @@ def cmd_run(args) -> int:
         preview = "、".join(removed[:5]) + ("…" if len(removed) > 5 else "")
         log("按上限清理旧报告 %d 份：%s" % (len(removed), preview))
     clear_stop_flag(args.stop_file)
+    _shutdown_after_batch(args, stopped)
     return 0
 
 
@@ -1239,6 +1246,31 @@ def _report_points_delta(results: List[AccountResult], path: Optional[str]) -> N
         log("积分基线已更新 %d 个账号 → %s" % (updated, target))
     except Exception as exc:
         log("积分基线写入失败：%s" % exc)
+
+
+def _shutdown_after_batch(args, stopped: bool = False) -> None:
+    """跑批收尾的关机：放在报告 / 基线都写完之后，绝不让关机打断落盘。
+
+    只有「真的跑完了」才关：被停止、dry-run、一个号都没跑、报错中断，一律跳过。
+    """
+    if not getattr(args, "shutdown_after", False):
+        return
+    try:
+        import ilife798_power as power
+    except Exception as exc:
+        log("关机模块不可用，跳过关机：%s" % exc)
+        return
+    delay = int(getattr(args, "shutdown_delay", 0) or power.DEFAULT_DELAY_SECONDS)
+    if getattr(args, "dry_run", False):
+        # dry-run 连关机也只预览命令：--shutdown-after --dry-run 就能看会执行什么
+        power.shutdown(delay, dry_run=True, log=lambda message: log(message))
+        return
+    if stopped:
+        log("本轮是被停止的，不自动关机（确实要关：shutdown /s /t 60）")
+        return
+    result = power.shutdown(delay, log=lambda message: log(message))
+    if not result.get("ok"):
+        log("自动关机没成功：%s" % result.get("error"))
 
 
 def _build_check_client(args) -> Callable[[Dict[str, object]], object]:
@@ -1550,6 +1582,10 @@ def main(argv: Sequence[str]) -> int:
     s1.add_argument("--progress-lines", action="store_true", help="逐条打印进度行（通知正文格式）")
     s1.add_argument("--balance-state", help="积分基线文件（跑批结束按它算增量），默认 C:/ilife798/balance-state.json")
     s1.add_argument("--no-balance-state", action="store_true", help="不读也不写积分基线（不显示对比上次的增量）")
+    s1.add_argument("--shutdown-after", action="store_true",
+                    help="跑批结束后关机（Windows 用 shutdown /s；被停止或 dry-run 时不关）")
+    s1.add_argument("--shutdown-delay", type=int, default=60,
+                    help="关机倒计时秒数，默认 60；期间可 shutdown /a 取消")
     s1.set_defaults(func=cmd_run)
 
 
