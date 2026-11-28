@@ -86,9 +86,10 @@ def guess_source() -> str:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, source: str = "", parent: Optional[QWidget] = None) -> None:
+    def __init__(self, source: str = "", parent: Optional[QWidget] = None,
+                 settings: Optional[QSettings] = None) -> None:
         super().__init__(parent)
-        self.settings = QSettings("ilife798", "gui")
+        self.settings = settings or QSettings("ilife798", "gui")
         # 优先级：命令行 --source > 程序同目录的 accounts.json > 上次记住的源（文件还在才用）> 自动探测
         saved = str(self.settings.value("source", "", str) or "").strip()
         if saved and not os.path.isfile(saved):
@@ -114,7 +115,7 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.batch_page = BatchPage(self.source)
-        self.accounts_page = AccountsPage(self.source)
+        self.accounts_page = AccountsPage(self.remembered_accounts_source(), settings=self.settings)
         self.settings_page = SettingsPage(self.source)
         for page in (self.batch_page, self.accounts_page, self.settings_page):
             self.stack.addWidget(page)
@@ -241,6 +242,16 @@ class MainWindow(QMainWindow):
 
     def update_source_label(self) -> None:
         self.source_label.setText("账号源：%s" % self.source)
+
+    def remembered_accounts_source(self) -> str:
+        """账号页上次选的账号文件（只管查积分/账号管理）；文件不在了就退回默认源。"""
+        raw = str(self.settings.value("accounts_source", "", str) or "").strip()
+        if not raw:
+            return self.source
+        paths = [part.strip().strip('"') for part in raw.replace(";", ",").split(",") if part.strip()]
+        if paths and all(os.path.isfile(path) for path in paths):
+            return raw
+        return self.source
 
     def on_source_changed(self, source: str) -> None:
         self.source = source or self.source

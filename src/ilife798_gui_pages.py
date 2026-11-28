@@ -488,8 +488,11 @@ class AccountsPage(QWidget):
 
     HEADERS = ["#", "账号", "uid", "通道", "手机", "到期", "今日", "可用积分", "钱包", "备注"]
 
-    def __init__(self, source: str = "", parent: Optional[QWidget] = None) -> None:
+    def __init__(self, source: str = "", parent: Optional[QWidget] = None,
+                 settings: Optional[QSettings] = None) -> None:
         super().__init__(parent)
+        # 账号页自己记「查积分用哪个账号文件」，与跑批页的源互不影响
+        self.settings = settings or QSettings("ilife798", "gui")
         self.source = source
         self.accounts: List[Dict[str, object]] = []
         self.raw_entries: Dict[str, Dict[str, object]] = {}
@@ -501,7 +504,7 @@ class AccountsPage(QWidget):
         root.setContentsMargins(24, 22, 24, 18)
         root.setSpacing(14)
 
-        header = PageHeader("账号", "清单、配额、积分都在这里；登录/删除/改配额都作用于直接打开的那个文件")
+        header = PageHeader("账号", "清单、配额、积分都在这里；登录/删除/改配额都作用于下面这个文件")
         self.refresh_button = ghost_button("刷新清单")
         self.refresh_button.clicked.connect(self.reload)
         header.add_action(self.refresh_button)
@@ -509,6 +512,21 @@ class AccountsPage(QWidget):
         self.info_button.clicked.connect(self.fetch_info)
         header.add_action(self.info_button)
         root.addWidget(header)
+
+        # 查积分用哪份 accounts.json：本页独立一份，选完不影响跑批页
+        source_row = QHBoxLayout()
+        source_row.setSpacing(8)
+        source_row.addWidget(QLabel("账号文件"))
+        self.source_edit = QLineEdit(source)
+        self.source_edit.setPlaceholderText("C:/ilife798/accounts.json（可逗号分隔多个，也认 backup.json）")
+        self.source_edit.setToolTip("只影响本页：清单 / 查积分 / 登录 / 改配额；跑批页用自己那份")
+        self.source_edit.editingFinished.connect(self.apply_source_edit)
+        source_row.addWidget(self.source_edit, 1)
+        self.pick_button = ghost_button("选择…")
+        self.pick_button.setToolTip("选另一份 accounts.json 来看/查积分，跑批页那份不动")
+        self.pick_button.clicked.connect(self.pick_source)
+        source_row.addWidget(self.pick_button)
+        root.addLayout(source_row)
 
         stats = QHBoxLayout()
         stats.setSpacing(10)
@@ -555,9 +573,31 @@ class AccountsPage(QWidget):
 
     # ------------------------------------------------------------ 数据
 
-    def set_source(self, source: str) -> None:
+    def set_source(self, source: str, remember: bool = True) -> None:
+        """本页改用另一个账号文件。remember=True 时记进 QSettings，下次打开还用它。"""
         self.source = source
+        self.source_edit.setText(source)
+        if remember:
+            self.settings.setValue("accounts_source", source)
         self.reload()
+
+    def apply_source_edit(self) -> None:
+        """手输路径 + 回车：和点「选择…」等价，路径没变就不重读。"""
+        value = self.source_edit.text().strip()
+        if value == self.source:
+            return
+        self.set_source(value)
+        self.sig_log.emit("账号页改用：%s（跑批页不受影响）" % (value or "(空)"), "accent")
+
+    def pick_source(self) -> None:
+        """挑一份 accounts.json 专门用来查积分 / 管账号，跑批页的源保持不变。"""
+        start = os.path.dirname(self.source_edit.text()) or "C:/ilife798"
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择账号文件", start, "账号文件 (*.json);;所有文件 (*.*)")
+        if not path:
+            return
+        self.set_source(path.replace("\\", "/"))
+        self.sig_log.emit("账号页改用：%s（跑批页不受影响）" % self.source, "accent")
 
     def reload(self) -> None:
         try:
@@ -577,11 +617,10 @@ class AccountsPage(QWidget):
     def _read_raw_entries(self) -> Dict[str, Dict[str, object]]:
         """直接读账号文件的原始条目：load_accounts 只保留 uid/token，配额字段会丢。"""
         entries: Dict[str, Dict[str, object]] = {}
-        import json
+        import ilife798_quota as quota
         for path in self.paths:
             try:
-                with open(path, 'r', encoding='utf-8') as handle:
-                    data = json.load(handle)
+                data = quota.load_json(path)      # 正被原子替换时会瞬时被拒，重试几次
             except Exception:
                 continue
             items = data if isinstance(data, list) else (data.get('accounts') or [])
