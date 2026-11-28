@@ -894,10 +894,11 @@ def _normalize_account(obj):
 
 def load_accounts(paths, backups, names=None):
     """汇总多个来源并按 uid 合并；同一账号的 App / 小程序 token 互补。"""
+    import ilife798_quota as _quota      # 只为了 load_json 的「被替换时重试」
+
     raw = []
     for p in paths or []:
-        with open(p, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        data = _quota.load_json(p)
         items = data if isinstance(data, list) else (data.get("accounts") or [])
         raw.extend(items)
     for p in backups or []:

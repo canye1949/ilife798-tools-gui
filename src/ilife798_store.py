@@ -21,7 +21,7 @@ import os
 import shutil
 from typing import Dict, List, Optional
 
-from ilife798_quota import EXPIRY_FIELD, LAST_RUN_FIELD, quota_text
+from ilife798_quota import EXPIRY_FIELD, LAST_RUN_FIELD, load_json, quota_text
 
 # 登录/录入默认写这里：和账号库是同一个文件，跑批不用再拼第二个来源。
 # 老的 C:/ilife798/extra.json 仍然被启动器认（没有 accounts.json 时它顶上来），
@@ -33,8 +33,7 @@ def read_entries(path: str) -> List[Dict[str, object]]:
     """读账号数组；也接受 App 备份那种 {accounts: [...]} 对象。文件不存在返回空列表。"""
     if not os.path.exists(path):
         return []
-    with open(path, "r", encoding="utf-8") as handle:
-        data = json.load(handle)
+    data = load_json(path)
     if isinstance(data, dict) and isinstance(data.get("accounts"), list):
         data = data["accounts"]
     if not isinstance(data, list):

@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import time
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Sequence
 
@@ -33,6 +34,10 @@ LAST_RUN_FIELD = "last_run"
 RUNS_FIELD = "runs_left"          # 兼容/迁移用：新代码不再写这个字段
 EXPIRY_FORMATS = ("%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d", "%Y%m%d")
 DATE_ONLY = "%Y-%m-%d"
+
+# 原子替换被占用时的重试节奏（Windows 上「别人正在读」只会持续几毫秒）
+ATOMIC_TRIES = 60
+ATOMIC_SLEEP_SECONDS = 0.03
 
 
 # ---------------------------------------------------------------- 基础文件操作
@@ -46,11 +51,27 @@ def label_of(entry: Dict[str, object]) -> str:
     return "账号"
 
 
+def load_json(path: str, tries: int = ATOMIC_TRIES, sleep: float = ATOMIC_SLEEP_SECONDS):
+    """读 JSON；碰上「文件正在被原子替换」的瞬时拒绝访问就退避重试。
+
+    Windows 上 os.replace 生效的那一瞬间，别的进程 open 目标文件会拿到 PermissionError。
+    读多写少的工具没必要上锁文件：读的一侧重试几十毫秒就过去了。
+    """
+    last_error: Optional[BaseException] = None
+    for _attempt in range(max(1, tries)):
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                return json.load(handle)
+        except PermissionError as exc:      # 只重试「被占用」，文件真的不存在要立刻报
+            last_error = exc
+            time.sleep(sleep)
+    raise last_error if last_error else RuntimeError("读不了 %s" % path)
+
+
 def read_entries(path: str) -> List[Dict[str, object]]:
     if not os.path.exists(path):
         return []
-    with open(path, "r", encoding="utf-8") as handle:
-        data = json.load(handle)
+    data = load_json(path)
     if isinstance(data, dict) and isinstance(data.get("accounts"), list):
         data = data["accounts"]
     if not isinstance(data, list):
@@ -58,7 +79,14 @@ def read_entries(path: str) -> List[Dict[str, object]]:
     return [dict(item) for item in data if isinstance(item, dict)]
 
 
-def save_entries(path: str, entries: List[Dict[str, object]]) -> None:
+def save_entries(path: str, entries: List[Dict[str, object]]) -> str:
+    """原子写数组：先留 .bak，再写 .tmp，最后 os.replace 换上去（与 ilife798_store 一致）。
+
+    以前是 open(path, "w") 原地截断再 dump：跑批收尾写 last_run 的那一瞬间，
+    另一个进程（比如 CLI accounts 查账号）正好读这个文件，就会拿到半个 JSON。
+    改成原子替换后，读的一侧只会看到「旧文件」或「新文件」，永远看不到半个。
+    """
+    path = os.path.normpath(path)
     parent = os.path.dirname(os.path.abspath(path))
     if parent and not os.path.isdir(parent):
         os.makedirs(parent, exist_ok=True)
@@ -67,8 +95,23 @@ def save_entries(path: str, entries: List[Dict[str, object]]) -> None:
             shutil.copyfile(path, path + ".bak")
         except Exception:
             pass
-    with open(path, "w", encoding="utf-8") as handle:
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
         json.dump(entries, handle, ensure_ascii=False, indent=2)
+    # Windows 上 os.replace 需要目标文件的删除权限，而 Python 的 open() 读文件时不共享删除：
+    # 正好有人在读（比如另一个进程正在查账号）就会 WinError 5。读的窗口是毫秒级，
+    # 退避重试几十次几乎必中；真的一直被占住才报错（调用方按「没记上」处理，不影响本轮结果）。
+    for _attempt in range(ATOMIC_TRIES):
+        try:
+            os.replace(tmp, path)
+            return path
+        except PermissionError:
+            time.sleep(ATOMIC_SLEEP_SECONDS)
+    try:
+        os.remove(tmp)
+    except Exception:
+        pass
+    raise PermissionError("文件一直被占用，写不进去（稍后重试即可）：%s" % path)
 
 
 def is_plain_array_file(path: str) -> bool:

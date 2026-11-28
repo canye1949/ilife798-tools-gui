@@ -1036,8 +1036,8 @@ def _classify_sources(raw: str):
             missing.append(path)
             continue
         try:
-            with open(path, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
+            import ilife798_quota as _quota      # 正在被原子替换时读会瞬时被拒，重试几次
+            data = _quota.load_json(path)
         except Exception as exc:
             raise SystemExit("%s 不是有效 JSON：%s" % (path, exc))
         if isinstance(data, dict) and isinstance(data.get("accounts"), list):
@@ -1389,7 +1389,12 @@ def _mark_ran(paths, results):
         log("配额模块不可用，跳过记录今天已跑：%s" % exc)
         return
     uids = [str(getattr(item, "uid", "") or "") for item in results]
-    report = quota.mark_ran(list(paths or []), uids)
+    try:
+        report = quota.mark_ran(list(paths or []), uids)
+    except Exception as exc:
+        # 写 last_run 失败不该让「已经跑完的一轮」在收尾时崩掉：最坏是今天能重跑一次
+        log("记录「今天已跑」失败（不影响本轮结果）：%s" % exc)
+        return
     for label in report["marked"]:
         log("%s 记下今天已跑（明天自动恢复）" % label)
 

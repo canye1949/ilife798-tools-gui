@@ -10,7 +10,7 @@
     migrate              老 runs_left 折成到期日并删字段；<=0 的号直接删
     备份文件             绝不改写
 """
-import json, os, sys
+import json, os, shutil, sys, tempfile, threading
 from datetime import datetime
 
 # 测试里不弹验证码小窗：走终端/关闭模式，避免等用户输入
@@ -168,6 +168,50 @@ check("登录成功", r[0], True)
 check("返回带到期日", "到期 2026-12-31" in r[1], True)
 check("落盘 expires_at", disk()[0].get("expires_at"), "2026-12-31")
 check("没有写 runs_left", "runs_left" in disk()[0], False)
+
+print()
+print("== 原子写：并发读拿不到半个 JSON ==")
+# 跑批收尾写 last_run 时，另一个进程可能正在读 accounts.json。
+# 以前是原地截断写，读的一侧有概率拿到半截 JSON；改成 .tmp + os.replace 后读不到半个。
+atomic_dir = tempfile.mkdtemp(prefix="ilife798-atomic-", dir=tempfile.gettempdir())
+atomic_path = os.path.join(atomic_dir, "accounts.json")
+atomic_entries = [{"name": "号%03d" % i, "uid": "u%03d" % i, "app_token": "t"} for i in range(200)]
+quota.save_entries(atomic_path, atomic_entries)
+check("首次写入是完整数组", len(json.load(open(atomic_path, encoding="utf-8"))), 200)
+check("不留下 .tmp", os.path.exists(atomic_path + ".tmp"), False)
+
+stop = threading.Event()
+read_errors = []
+reads = {"n": 0}
+
+
+def _reader():
+    while not stop.is_set():
+        try:
+            data = quota.load_json(atomic_path)      # 产品里就是这么读的（含被占用重试）
+            if not isinstance(data, list) or len(data) != 200:
+                read_errors.append("读到不完整的数组：%r" % (len(data) if isinstance(data, list) else data))
+        except Exception as exc:
+            read_errors.append(repr(exc))
+            return
+        reads["n"] += 1
+
+
+reader = threading.Thread(target=_reader, daemon=True)
+reader.start()
+try:
+    for i in range(80):
+        atomic_entries[i % len(atomic_entries)]["last_run"] = "2026-11-28"
+        quota.save_entries(atomic_path, atomic_entries)
+finally:
+    stop.set()
+    reader.join(timeout=2)
+check("80 次替换期间一次都没读到半个文件", read_errors[:1], [])
+check("确实发生了读取", reads["n"] > 0, True)
+check("写完仍是完整 200 条", len(json.load(open(atomic_path, encoding="utf-8"))), 200)
+check("每轮都留了 .bak", os.path.exists(atomic_path + ".bak"), True)
+shutil.rmtree(atomic_dir, ignore_errors=True)
+check("临时目录已清理（不往仓库里丢东西）", os.path.exists(atomic_dir), False)
 
 reset()
 print()
