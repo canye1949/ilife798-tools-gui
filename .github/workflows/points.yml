@@ -1,0 +1,131 @@
+name: 查积分
+
+# 只读查询：每个号两次 GET（积分 + 钱包），不发任何写请求（不跑任务、不 score-send）。
+# 手动触发；本地用 ilife798_action.py points 调起，也可以直接在 Actions 页面点 Run workflow。
+on:
+  workflow_dispatch:
+    inputs:
+      names:
+        description: "只查指定账号（名字 / uid / 手机号，逗号分隔；留空=全部）"
+        type: string
+        default: ""
+      workers:
+        description: "并发数"
+        type: string
+        default: "3"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: points-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  points:
+    name: 查积分与钱包
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      # 账号：secret 里放 accounts.json 的完整内容（账号数组），不要提交到仓库
+      ILIFE798_ACCOUNTS: ${{ secrets.ILIFE798_ACCOUNTS }}
+      # 网关与盐：留空就用脚本内置默认值
+      ILIFE798_API_GATEWAY: ${{ secrets.ILIFE798_API_GATEWAY }}
+      ILIFE798_SIGN_SALT: ${{ secrets.ILIFE798_SIGN_SALT }}
+      ILIFE798_MINI_SIGN_SALT: ${{ secrets.ILIFE798_MINI_SIGN_SALT }}
+      NAMES: ${{ inputs.names || '' }}
+      WORKERS: ${{ inputs.workers || '3' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 校验账号 secret
+        run: |
+          if [ -z "${ILIFE798_ACCOUNTS:-}" ]; then
+            echo "::error::缺少 secret ILIFE798_ACCOUNTS：把 accounts.json 的内容（账号数组）存进 repository secret"
+            exit 1
+          fi
+          printf '%s' "$ILIFE798_ACCOUNTS" > "$RUNNER_TEMP/accounts.json"
+          python - "$RUNNER_TEMP/accounts.json" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          if isinstance(data, dict):
+              data = data.get("accounts") or data.get("data") or []
+          ready = [a for a in data if isinstance(a, dict) and (a.get("app_token") or a.get("mini_token"))]
+          print("账号 %d 个，其中有 token 的 %d 个" % (len(data), len(ready)))
+          if not ready:
+              sys.exit("::error::账号列表里没有任何可用 token")
+          PY
+
+      - name: 查积分与钱包
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src
+          PYTHONUTF8: "1"
+        run: |
+          python - "$RUNNER_TEMP/accounts.json" <<'PY'
+          import json, os, sys
+
+          import ilife798_account_info as info
+          import ilife798_pc as pc
+
+          path = sys.argv[1]
+          entries = json.load(open(path, encoding="utf-8"))
+          if isinstance(entries, dict):
+              entries = entries.get("accounts") or entries.get("data") or []
+
+          wanted = {x.strip() for x in (os.environ.get("NAMES") or "").replace(";", ",").split(",") if x.strip()}
+          if wanted:
+              def hit(account):
+                  return (str(account.get("uid") or "") in wanted
+                          or str(account.get("name") or "") in wanted
+                          or str(account.get("phone") or "") in wanted)
+              entries = [account for account in entries if hit(account)]
+
+          ready = [account for account in entries
+                   if isinstance(account, dict) and (account.get("app_token") or account.get("mini_token"))]
+          if not ready:
+              sys.exit("::error::没有匹配到的可用账号（检查 names 输入或 secret 内容）")
+
+          gateway = os.environ.get("ILIFE798_API_GATEWAY") or pc.DEFAULT_GATEWAY
+          app_salt = os.environ.get("ILIFE798_SIGN_SALT") or pc.DEFAULT_APP_SALT
+          mini_salt = os.environ.get("ILIFE798_MINI_SIGN_SALT") or pc.DEFAULT_MINI_SALT
+
+          def factory(_account):
+              return pc.Client(gateway, app_salt, mini_salt)
+
+          workers = max(1, int(os.environ.get("WORKERS") or "3"))
+          results = info.check_accounts(factory, ready, workers=workers, log_fn=lambda line: print("  " + line))
+
+          table = info.format_table(results)
+          for line in table:
+              print(line)
+          print(info.summary_line(results))
+
+          doc = info.payload(results)
+          with open("points.json", "w", encoding="utf-8") as handle:
+              json.dump(doc, handle, ensure_ascii=False, indent=2)
+
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as handle:
+                  handle.write("## 查积分结果\n\n")
+                  handle.write("```text\n" + "\n".join(table) + "\n```\n\n")
+                  handle.write(info.summary_line(results) + "\n")
+
+          stats = info.summarize(results)
+          print("失败 %d / 共 %d" % (stats["failed"], stats["total"]))
+          if stats["total"] and stats["failed"] == stats["total"]:
+              sys.exit("::error::所有账号都查失败（网关/网络/token 过期？）")
+          PY
+
+      - name: 上传结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: points-report
+          path: points.json
+          if-no-files-found: warn
+          retention-days: 14

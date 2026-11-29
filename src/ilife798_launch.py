@@ -416,6 +416,7 @@ def do_account_menu(source: str) -> str:
         print(" %s  通道管理         " % c("[7]", "36") + c("给某个号补 App / 小程序 token，或只删某一条通道", "90"))
         print(" %s  删除账号         " % c("[8]", "36") + c("按序号删掉一个号（token 一起删，留 .bak）", "90"))
         print(" %s  换账号源         " % c("[9]", "36") + c("多个文件用逗号分隔", "90"))
+        print(" %s  同步到 Actions    " % c("[a]", "36") + c("把账号库推成仓库 secret（新号才能上 Actions）", "90"))
         print(" %s  返回上一级" % c("[0]", "90"))
         rule("-")
         choice = ask("选择", "2").strip().lower()
@@ -452,9 +453,50 @@ def do_account_menu(source: str) -> str:
             new = ask("新的账号源（多个用逗号分隔）", source or "")
             if new:
                 source = new
+        elif choice == "a":
+            do_sync_actions()
+            pause()
         else:
             print(c("没有这个选项：%s" % choice, "33"))
             time.sleep(0.8)
+
+
+def do_sync_actions() -> None:
+    """把当前账号库推成仓库 secret，让新加的号也在 GitHub Actions 上跑。
+
+    为什么要有这一步：Actions 读的是仓库 secret 里的**静态快照**（ILIFE798_ACCOUNTS），
+    本地录入/登录只会改 accounts.json，不会自己跟过去；不补这一下，新号只在本地跑。
+    先摆出本地条数与线上更新时间，再问要不要上传，传完可以顺手触发一轮（默认 dry-run）。
+    """
+    import ilife798_sync as sync
+
+    target = os.path.join(ACCOUNT_DIR, MAIN_ACCOUNT_FILE).replace("\\", "/")
+    clear()
+    print(bold("同步到 GitHub Actions") + c("  accounts.json → 仓库 secret ILIFE798_ACCOUNTS", "90"))
+    rule("=")
+    info = sync.status(target, log=print)
+    if not info["ok"]:
+        print(c("先解决 gh 这边的问题再同步：%s" % info["error"], "31"))
+        return
+    print("本地：%s" % c(info["path"], "36"))
+    print("  %d 条 / 带 token %d 条 / 已过期 %d 条 / %d 字节（上限 %d）" % (
+        info["total"], info["with_token"], info["expired"], info["bytes"], info["limit"]))
+    if info["exists"]:
+        print("线上：%s 已存在，上次更新 %s" % (c(str(info["secret"]), "36"), info["updated_at"] or "-"))
+    else:
+        print("线上：%s 还没配（这次上传就是第一次）" % c(str(info["secret"]), "33"))
+    rule("=")
+    if ask("上传？(y/N)", "n").strip().lower() not in ("y", "yes"):
+        print(c("已取消", "90"))
+        return
+    result = sync.push(target, log=print)
+    if not result["ok"]:
+        print(c("上传失败：%s" % result["error"], "31"))
+        return
+    print(c("已上传 %d 个号（%d 字节）" % (result["with_token"], result["bytes"]), "32"))
+    if ask("现在触发一轮验证？(y/N)", "n").strip().lower() in ("y", "yes"):
+        sync.run_workflow(dry_run=True, log=print)
+    print(c("不用手动改 workflow：每天 08:17 的定时任务会自动带上这些号", "90"))
 
 
 # 老名字保留：外部脚本/测试还在 import do_overview_menu
