@@ -52,6 +52,28 @@ def target_dir(path: Optional[str] = None) -> str:
     return (path or os.environ.get("ILIFE798_EXE_DIR") or DEFAULT_TARGET).replace("\\", "/").rstrip("/")
 
 
+def busy_target(target: Optional[str] = None, runner=None) -> str:
+    """目标 exe 是否正在运行（Windows 用 tasklist；其它平台一律当作没占用）。
+
+    正在运行时目录改不了名（WinError 32），与其下完 42 MB 才报错，不如一开始就拦住。
+    """
+    if os.name != "nt":
+        return ""
+    exe = os.path.join(target_dir(target), EXE_NAME)
+    if not os.path.exists(exe):
+        return ""
+    call = runner or subprocess.run
+    try:
+        completed = call(["tasklist", "/FI", "IMAGENAME eq %s" % EXE_NAME],
+                         capture_output=True, check=False)
+    except Exception:
+        return ""
+    out = getattr(completed, "stdout", b"") or b""
+    if isinstance(out, bytes):
+        out = out.decode("utf-8", "replace")
+    return EXE_NAME if EXE_NAME.lower() in str(out).lower() else ""
+
+
 # ---------------------------------------------------------------- gh
 
 def _call(argv: List[str], runner=None) -> Dict[str, object]:
@@ -285,6 +307,12 @@ def update(build: bool = False, target: Optional[str] = None, repo: Optional[str
     """完整流程：取源（release 或本地打包）→ 部署 → 自检。"""
     emit = log or (lambda _message: None)
     dest = target_dir(target)
+    busy = busy_target(dest, runner=runner)
+    if busy:
+        message = "%s 正在运行：先关掉窗口再更新（不然旧目录改不了名）" % busy
+        emit(message)
+        return {"ok": False, "target": dest, "source": "", "tag": "",
+                "dry_run": bool(dry_run), "error": message}
     workdir = repo_dir or os.path.dirname(os.path.abspath(__file__))
     workdir = os.path.dirname(workdir) if os.path.basename(workdir) == "src" else workdir
 
