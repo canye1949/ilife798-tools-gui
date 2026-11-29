@@ -720,7 +720,9 @@ python src/ilife798_sync.py status   # 对比本地条数/体积与线上更新�
 python src/ilife798_sync.py run      # 上传后立刻触发一轮（默认 dry-run，--live 才真跑）
 ```
 
-启动器里也有入口：`run.bat` → `[3] 账号管理` → `[a] 同步到 Actions`（先摆出本地/线上状态再问 y/N，传完可顺手 dry-run 一轮）。
+启动器里有两个入口，走的是同一份实现（`ilife798_action.sync`）：
+`run.bat` → `[7] Actions 管理`（完整菜单：三边对数 / 同步 / 单号增删 / 查积分），
+或 `[3] 账号管理` → `[a] 同步到 Actions`（快捷版：先摆差异再问 y/N，传完可顺手 dry-run 一轮）。
 
 **Actions 读的是 secret 的静态快照**：加了号不跑 `push`，新号只在本地跑，定时任务还是老名单。
 单个 secret 上限 48 KB，号多了超限 `push` 会拦下并提示加 `--prune`（上传前去掉过期/停用的号）。
@@ -751,6 +753,8 @@ python src/ilife798_action.py remove --uid …   # 从 Actions 删掉某个号
 python src/ilife798_action.py push             # 只上传镜像
 python src/ilife798_action.py                  # 交互菜单
 ```
+
+启动器一级菜单 `[7] Actions 管理` 直接进这套菜单（子进程方式接入，和 `run.bat` 各入口同一套实现）。
 
 镜像默认**保留 Actions 独有的号**（本地换源不会顺手把它们删掉），真要删用 `--prune` 或 `remove`。
 本地登录拿到 uid 后，`add --uid <uid>` 一步就进 Actions 名单，不必手工编辑 JSON。

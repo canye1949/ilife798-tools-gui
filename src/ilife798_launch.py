@@ -462,40 +462,50 @@ def do_account_menu(source: str) -> str:
 
 
 def do_sync_actions() -> None:
-    """把当前账号库推成仓库 secret，让新加的号也在 GitHub Actions 上跑。
+    """把账号库并进镜像，再上传成仓库 secret（Actions 的快照要手动补）。
 
     为什么要有这一步：Actions 读的是仓库 secret 里的**静态快照**（ILIFE798_ACCOUNTS），
     本地录入/登录只会改 accounts.json，不会自己跟过去；不补这一下，新号只在本地跑。
-    先摆出本地条数与线上更新时间，再问要不要上传，传完可以顺手触发一轮（默认 dry-run）。
-    """
-    import ilife798_sync as sync
 
-    target = os.path.join(ACCOUNT_DIR, MAIN_ACCOUNT_FILE).replace("\\", "/")
+    走的是 ilife798_action.sync（本地 → 镜像 → secret），和 post-commit 钩子、命令行同一份实现 ——
+    以前这里直接 push(accounts.json) 会绕过镜像，导致「已经上传却显示待加入」的假差异。
+    """
+    import ilife798_action as actions
+
     clear()
-    print(bold("同步到 GitHub Actions") + c("  accounts.json → 仓库 secret ILIFE798_ACCOUNTS", "90"))
+    print(bold("同步到 GitHub Actions") + c("  accounts.json → 镜像 → 仓库 secret ILIFE798_ACCOUNTS", "90"))
     rule("=")
-    info = sync.status(target, log=print)
+    info = actions.status(log=print)
     if not info["ok"]:
         print(c("先解决 gh 这边的问题再同步：%s" % info["error"], "31"))
         return
-    print("本地：%s" % c(info["path"], "36"))
-    print("  %d 条 / 带 token %d 条 / 已过期 %d 条 / %d 字节（上限 %d）" % (
-        info["total"], info["with_token"], info["expired"], info["bytes"], info["limit"]))
-    if info["exists"]:
-        print("线上：%s 已存在，上次更新 %s" % (c(str(info["secret"]), "36"), info["updated_at"] or "-"))
+
+    print("本地：%s（%d 条）" % (c(info["local_path"], "36"), info["local_count"]))
+    print("镜像：%s（%d 条）" % (c(info["mirror_path"], "36"), info["mirror_count"]))
+    print("差异：待加入 %d · 待更新 %d · 镜像独有 %d%s" % (
+        len(info["added"]), len(info["changed"]), len(info["removed"]),
+        "（镜像独有默认保留，要删去 [7] Actions 管理）" if info["removed"] else ""))
+    for uid in info["added"][:6]:
+        print("  %s 待加入 %s" % (c("+", "32"), uid))
+    for uid in info["changed"][:6]:
+        print("  %s 待更新 %s" % (c("~", "33"), uid))
+    if info["remote_exists"]:
+        print("线上：已存在，上次更新 %s" % c(info["remote_updated_at"] or "-", "36"))
     else:
-        print("线上：%s 还没配（这次上传就是第一次）" % c(str(info["secret"]), "33"))
+        print(c("线上：还没配（这次上传就是第一次）", "33"))
     rule("=")
-    if ask("上传？(y/N)", "n").strip().lower() not in ("y", "yes"):
+    if ask("同步并上传？(y/N)", "n").strip().lower() not in ("y", "yes"):
         print(c("已取消", "90"))
         return
-    result = sync.push(target, log=print)
+    result = actions.sync(log=print)
     if not result["ok"]:
-        print(c("上传失败：%s" % result["error"], "31"))
+        print(c("同步失败：%s" % result["error"], "31"))
         return
-    print(c("已上传 %d 个号（%d 字节）" % (result["with_token"], result["bytes"]), "32"))
-    if ask("现在触发一轮验证？(y/N)", "n").strip().lower() in ("y", "yes"):
-        sync.run_workflow(dry_run=True, log=print)
+    print(c("已上传：镜像 %d 条（新增 %d · 更新 %d）" % (
+        result["total"], result["added"], result["changed"]), "32"))
+    if ask("现在触发一轮验证（dry-run）？(y/N)", "n").strip().lower() in ("y", "yes"):
+        import ilife798_sync as sync_client
+        sync_client.run_workflow(dry_run=True, log=print)
     print(c("不用手动改 workflow：每天 08:17 的定时任务会自动带上这些号", "90"))
 
 
@@ -1022,6 +1032,17 @@ def do_open_dir() -> None:
         print(c("打不开目录：%s" % exc, "33"))
 
 
+def do_actions_menu() -> None:
+    """Actions 管理：把 ilife798_action 的菜单原样接进来。
+
+    用子进程而不是在本进程 import 后调用：那边是一整套独立菜单（三边对数 / 同步 / 单号增删 /
+    查积分），有自己的 input 循环和 pause；嵌套进来会和启动器的菜单循环互相抢输入。
+    和 do_add / do_channel 的做法一致 —— 每个入口还是原来那份实现，行为不变。
+    """
+    argv = [PY, os.path.join(HERE, "ilife798_action.py")]
+    subprocess.call(argv, cwd=HERE)
+
+
 # ---------------------------------------------------------------- 渲染 / 主循环
 
 
@@ -1039,6 +1060,7 @@ def render(source: str) -> None:
     print(" %s  单账号检查       " % c("[4]", "36") + c("probe：网关 / 盐 / token 是否可用", "90"))
     print(" %s  自检             " % c("[5]", "36") + c("selftest，离线不联网", "90"))
     print(" %s  打开账号目录     " % c("[6]", "36") + "C:\\ilife798")
+    print(" %s  Actions 管理     " % c("[7]", "32") + c("镜像 / 三边对数 / 单号增删 / 查积分", "90"))
     print(" %s  退出" % c("[0]", "90"))
     rule("-")
 
@@ -1088,6 +1110,9 @@ def main(argv: List[str]) -> int:
                 pause()
             elif choice == "6":
                 do_open_dir()
+            elif choice == "7":
+                do_actions_menu()
+                pause()
             elif choice in ("e", "q", "l", "d", "s"):
                 # 这些入口已经并进 [3] 账号管理：给个指路的提示，别让人以为按错了
                 print(c("录入 / 登录 / 删除 / 换源 / 配额 / 积分明细 都已经并进 [3] 账号管理，进去再选。", "33"))
