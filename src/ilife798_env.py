@@ -53,7 +53,7 @@ STATUS_ORDER = {OK: 0, FIXED: 1, WARN: 2, FAIL: 3}
 
 REQUIRED_MODULES = ("urllib.request", "urllib.parse", "json", "hashlib", "ssl", "threading", "concurrent.futures")
 SIBLING_MODULES = ("ilife798_pc", "ilife798_batch", "ilife798_menu", "ilife798_launch", "ilife798_store", "ilife798_quota", "ilife798_reports", "ilife798_balance", "ilife798_account_info", "ilife798_captcha",
-                                  "ilife798_captcha_gui", "ilife798_sync", "ilife798_action")
+                                  "ilife798_captcha_gui", "ilife798_sync", "ilife798_action", "ilife798_exe")
 
 
 class Row:

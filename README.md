@@ -118,6 +118,7 @@ CI 同一条流程：推 main → 装依赖 → PyInstaller 打包 → 跑 `--sm
 | `src/ilife798_env.py` | 运行环境自检 + 自动补全（Python 版本 / 编码 / 标准库 / 目录 / 账号文件 / 网关） |
 | `src/ilife798_sync.py` | 把账号库推成仓库 secret：加完号跑一下，新号才会在 Actions 上跑（push / status / run） |
 | `setup.bat` | 双击做环境自检，能补的自动补 |
+| `src/ilife798_exe.py` / `update-exe.bat` | 更新本机 exe：取最新 release（或本地打包）→ 备份 → 部署 → `--smoke` 自检 |
 | `.github/workflows/ilife798.yml` | GitHub Actions：push/PR 跑测试，定时/手动跑任务 |
 | `.github/workflows/points.yml` | 查积分（只读）：手动触发，查每个号的可用积分 + 钱包并出表 |
 | `.github/workflows/release.yml` | 发版：每次推 main 自动打包带启动脚本的 release |
@@ -361,6 +362,22 @@ PyInstaller 打 `ilife798-exe-<tag>-win64.zip` → `--smoke` 自检 → `gh rele
 gh release create v2026.11.24-20 ilife798-tools-*.zip ilife798-exe-*-win64.zip \
   --title v2026.11.24-20 --notes "改动摘要"
 ```
+
+### 更新本机在用的 exe
+
+CI 打好的 exe 只挂到 release，**本机 `C:/ilife798/exe/ILife798` 不会自动更新**（以前靠手工解压覆盖，容易忘）。一条命令：
+
+```bash
+update-exe.bat             # 取最新 release → 备份旧目录 → 部署 → --smoke 自检
+update-exe.bat --build     # 不想等 release，用当前源码 PyInstaller 打包再部署
+update-exe.bat --dry-run   # 只看会做什么，不动文件
+```
+
+- 旧目录改名成 `ILife798.bak-<时间戳>` 保留，默认只留 3 份（`--keep` 调）；
+- 自检不是 `status=OK` 会报错并保留备份；要回滚就把备份目录改回 `ILife798`；
+- 临时解压目录跑完自动删，不会在 `%TEMP%` 里攒 42 MB 的包。
+
+> 建议节奏：每次 `git push` 等 release 跑完，顺手跑一次 `update-exe.bat`，本机 exe 就和线上 tag 保持一致。
 
 ## 界面布局（2026-11-23 起）
 
