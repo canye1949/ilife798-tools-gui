@@ -315,6 +315,8 @@ class ActionsWorker(QThread):
                 result = action.sync(log=self._emit_log, **kwargs)
             elif self.kind == "points":
                 result = action.points(log=self._emit_log, **self.kwargs)
+            elif self.kind == "batch":
+                result = action.trigger_batch(log=self._emit_log, **self.kwargs)
             else:
                 self.sig_log.emit(str(result["error"]), "err")
         except Exception as exc:

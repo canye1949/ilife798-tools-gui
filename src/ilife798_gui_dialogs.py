@@ -443,7 +443,10 @@ class ActionsDialog(QDialog):
         self.sync_button.clicked.connect(self.sync_now)
         self.points_button = ghost_button("触发查积分")
         self.points_button.clicked.connect(self.run_points)
-        for widget in (self.refresh_button, self.sync_button, self.points_button):
+        self.batch_button = primary_button("触发跑批")
+        self.batch_button.setToolTip("并发默认最大（按账号数，最多 32）；可选 dry-run 预演或真跑")
+        self.batch_button.clicked.connect(self.run_batch)
+        for widget in (self.refresh_button, self.sync_button, self.points_button, self.batch_button):
             row.addWidget(widget)
         row.addStretch(1)
         self.hint_label = QLabel("")
@@ -486,7 +489,7 @@ class ActionsDialog(QDialog):
             len(info.get("added") or []), len(info.get("changed") or []), len(info.get("removed") or [])))
 
     def set_running(self, running: bool) -> None:
-        for widget in (self.refresh_button, self.sync_button, self.points_button):
+        for widget in (self.refresh_button, self.sync_button, self.points_button, self.batch_button):
             widget.setEnabled(not running)
 
     # ---------------------------------------------------------------- 动作
@@ -500,6 +503,21 @@ class ActionsDialog(QDialog):
     def run_points(self) -> None:
         self._start("points", names="", workers=3, wait=True, timeout_s=1800, poll_s=10)
 
+    def run_batch(self) -> None:
+        """触发跑批：先问 dry-run 还是真跑（真跑会消耗配额，默认按钮不替你决定）。"""
+        box = QMessageBox(self)
+        box.setWindowTitle("触发跑批")
+        box.setText("并发按账号数取最大（最多 32）。要预演还是真跑？")
+        dry = box.addButton("dry-run 预演", QMessageBox.AcceptRole)
+        live = box.addButton("真跑（会发请求）", QMessageBox.DestructiveRole)
+        box.addButton("取消", QMessageBox.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is dry:
+            self._start("batch", dry_run=True)
+        elif clicked is live:
+            self._start("batch", dry_run=False)
+
     def _start(self, kind: str, **kwargs) -> None:
         if self.worker is not None and self.worker.isRunning():
             self.append_log("还有任务在跑，等它结束再点", "warn")
@@ -512,6 +530,7 @@ class ActionsDialog(QDialog):
             "status": "读取中…",
             "sync": "同步中…",
             "points": "已触发，等 Actions 跑完（可能几分钟）",
+            "batch": "已触发跑批，进度看 Actions 页面",
         }.get(kind, ""))
         if kind == "sync":
             self.append_log("开始同步：本地 → 镜像 → secret", "accent")
@@ -534,6 +553,13 @@ class ActionsDialog(QDialog):
                 self.refresh()
             else:
                 self.append_log("同步失败：%s" % (result.get("error") or "-"), "err")
+        elif kind == "batch":
+            if result.get("ok"):
+                self.append_log("已触发跑批：dry_run=%s · 并发=%s%s" % (
+                    "true" if result.get("dry_run") else "false", result.get("workers"),
+                    (" · run %s" % result["run_id"]) if result.get("run_id") else ""), "ok")
+            else:
+                self.append_log("触发跑批失败：%s" % (result.get("error") or "-"), "err")
         elif kind == "points":
             if not result.get("ok"):
                 self.append_log("查积分失败：%s" % (result.get("error") or "-"), "err")

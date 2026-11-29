@@ -21,6 +21,7 @@
     python ilife798_action.py remove --uid X     # 从镜像删掉某个号（不自动上传）
     python ilife798_action.py push               # 只上传镜像
     python ilife798_action.py points [--names ..] [--wait]   # 触发查积分并取回结果
+    python ilife798_action.py batch [--live] [--workers N]   # 触发跑批（默认 dry-run，并发默认最大）
 
 这一层只做「编排 + 对数」，真正上传仍走 ilife798_sync（不重复实现一次 gh 调用）。
 """
@@ -43,6 +44,7 @@ MIRROR_NAME = "action-accounts.json"
 
 #: 查积分的 workflow 与它上传的 artifact 名（和 .github/workflows/points.yml 对齐）。
 POINTS_WORKFLOW = "points.yml"
+BATCH_WORKFLOW = "ilife798.yml"
 POINTS_ARTIFACT = "points-report"
 POINTS_FILE = "points.json"
 
@@ -327,6 +329,65 @@ def _gh_json(argv: List[str], runner=None) -> Tuple[bool, object, str]:
 
 # ---------------------------------------------------------------- 查积分
 
+def max_parallel() -> int:
+    """并发上限：和 ilife798_batch.MAX_CONCURRENCY 保持一致（跑批那边还会再兜底一次）。"""
+    try:
+        import ilife798_batch as batch
+        return int(getattr(batch, "MAX_CONCURRENCY", 32) or 32)
+    except Exception:
+        return 32
+
+
+def batch_workers_default(mirror_file: Optional[str] = None) -> int:
+    """默认并发 = 最大：镜像里带 token 的账号数，再按并发上限封顶。
+
+    「最大」不是无限：同一出口 IP 有频控，batch 内部也按 MAX_CONCURRENCY 截断，
+    这里提前算好，界面/日志里显示的数字就是真正会用的并发。
+    """
+    entries = load_mirror(mirror_file)
+    ready = [e for e in entries if str(e.get("app_token") or "") or str(e.get("mini_token") or "")]
+    return max(1, min(len(ready) or len(entries) or 1, max_parallel()))
+
+
+def _latest_run_id(workflow: str, repo: str, runner=None) -> str:
+    """刚触发的 workflow 的 run id（按创建时间取第一条）。"""
+    ok, data, _err = _gh_json([sync_client.gh_binary(), "run", "list", "--repo", repo,
+                               "--workflow", workflow, "-L", "1",
+                               "--json", "databaseId,status,createdAt"], runner)
+    if ok and isinstance(data, list) and data:
+        return str(data[0].get("databaseId") or "")
+    return ""
+
+
+def trigger_batch(dry_run: bool = True, workers: Optional[int] = None, names: str = "",
+                  max_rounds: int = 0, repo: Optional[str] = None,
+                  workflow: str = BATCH_WORKFLOW, mirror_file: Optional[str] = None,
+                  runner=None, log=None) -> Dict[str, object]:
+    """触发跑批（ilife798.yml 的 run job）。默认 dry-run；并发默认取最大。"""
+    emit = log or (lambda _message: None)
+    target_repo = repo or sync_client.DEFAULT_REPO
+    default = batch_workers_default(mirror_file)
+    chosen = max(1, min(int(workers or default), max_parallel()))
+    argv = [sync_client.gh_binary(), "workflow", "run", workflow, "--repo", target_repo,
+            "-F", "dry_run=%s" % ("true" if dry_run else "false"),
+            "-F", "workers=%d" % chosen]
+    if names:
+        argv += ["-F", "names=%s" % names]
+    if max_rounds:
+        argv += ["-F", "max_rounds=%d" % max_rounds]
+    ok, out, err = _call(argv, runner)
+    if not ok:
+        message = "触发跑批失败：%s" % (err or out or "未知原因")
+        emit(message)
+        return {"ok": False, "run_id": "", "workers": chosen, "dry_run": bool(dry_run),
+                "command": argv, "error": message}
+    run_id = _latest_run_id(workflow, target_repo, runner)
+    emit("已触发跑批（dry_run=%s，并发=%d）%s" % (
+        "true" if dry_run else "false", chosen, ("run %s" % run_id) if run_id else ""))
+    return {"ok": True, "run_id": run_id, "workers": chosen, "dry_run": bool(dry_run),
+            "command": argv, "error": ""}
+
+
 def trigger_points(names: str = "", workers: int = 3, repo: Optional[str] = None,
                    workflow: str = POINTS_WORKFLOW, runner=None, log=None) -> Dict[str, object]:
     """触发查积分 workflow，返回刚触发的 run id（Actions 上能立刻看到）。"""
@@ -503,6 +564,24 @@ def cmd_remove(args) -> int:
     return 0 if result["ok"] else 1
 
 
+def cmd_batch(args) -> int:
+    result = trigger_batch(dry_run=not getattr(args, "live", False),
+                           workers=getattr(args, "workers", 0) or None,
+                           names=getattr(args, "names", ""),
+                           max_rounds=getattr(args, "max_rounds", 0),
+                           repo=getattr(args, "repo", None),
+                           workflow=getattr(args, "workflow", BATCH_WORKFLOW),
+                           mirror_file=getattr(args, "file", None) or None,
+                           log=_logger(args))
+    if not result["ok"]:
+        print("失败：%s" % result["error"])
+        return 1
+    print("已触发跑批：dry_run=%s · 并发=%d%s" % (
+        "true" if result["dry_run"] else "false", result["workers"],
+        (" · run %s" % result["run_id"]) if result.get("run_id") else ""))
+    return 0
+
+
 def cmd_points(args) -> int:
     result = points(names=args.names, workers=args.workers, repo=args.repo,
                     workflow=args.workflow, wait=not args.no_wait,
@@ -540,6 +619,7 @@ def menu(argv: Optional[List[str]] = None) -> int:
         print(" [4] 从 Actions 删掉某个号")
         print(" [5] 触发查积分 workflow")
         print(" [6] 看最近一次查积分结果")
+        print(" [7] 触发跑批（默认 dry-run，并发=最大）")
         print(" [0] 退出")
         try:
             choice = input("选择> ").strip().lower()
@@ -570,6 +650,12 @@ def menu(argv: Optional[List[str]] = None) -> int:
             pause()
         elif choice == "6":
             show_last_points()
+            pause()
+        elif choice == "7":
+            live = input("真跑？直接回车 = dry-run，输入 live 真跑> ").strip().lower() == "live"
+            cmd_batch(argparse.Namespace(dry_run=not live, live=live, workers=0, names="",
+                                        max_rounds=0, repo=None, workflow=BATCH_WORKFLOW,
+                                        file=None, quiet=False))
             pause()
         else:
             print("没有这个选项：%s" % choice)
@@ -632,6 +718,15 @@ def build_parser() -> argparse.ArgumentParser:
     common(rm)
     rm.add_argument("--uid", required=True, help="uid / 名字 / 手机号")
 
+    bt = sub.add_parser("batch", help="触发跑批（默认 dry-run，并发默认最大）")
+    common(bt)
+    bt.add_argument("--dry-run", action="store_true", help="只预演（默认行为）")
+    bt.add_argument("--live", action="store_true", help="真跑（会发 score-send）")
+    bt.add_argument("--workers", type=int, default=0, help="并发数，0=最大（min(账号数, %d)）" % max_parallel())
+    bt.add_argument("--names", default="", help="只跑指定账号（名字 / uid / 手机号，逗号分隔）")
+    bt.add_argument("--max-rounds", type=int, default=0, help="单任务最多轮次（0=不限）")
+    bt.add_argument("--workflow", default=BATCH_WORKFLOW, help="workflow 文件名（默认 %s）" % BATCH_WORKFLOW)
+
     pt = sub.add_parser("points", help="触发查积分 workflow 并取回结果")
     common(pt)
     pt.add_argument("--names", default="", help="只查指定账号（名字 / uid / 手机号，逗号分隔）")
@@ -654,7 +749,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
     args = build_parser().parse_args(raw)
     handlers = {"status": cmd_status, "sync": cmd_sync, "push": cmd_push,
-                "add": cmd_add, "remove": cmd_remove, "points": cmd_points}
+                "add": cmd_add, "remove": cmd_remove, "points": cmd_points,
+                "batch": cmd_batch}
     handler = handlers.get(args.command)
     if handler is None:
         build_parser().print_help()

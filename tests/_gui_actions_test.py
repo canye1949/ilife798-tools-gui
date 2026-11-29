@@ -43,6 +43,7 @@ check("标题", dialog.windowTitle(), "Actions 管理")
 check("刷新按钮文案", dialog.refresh_button.text(), "刷新状态")
 check("同步按钮文案", dialog.sync_button.text(), "同步并上传")
 check("查积分按钮文案", dialog.points_button.text(), "触发查积分")
+check("跑批按钮文案", dialog.batch_button.text(), "触发跑批")
 check("有日志面板", dialog.log.isReadOnly(), True)
 check("初始本地标签", dialog.local_label.text(), "本地：-")
 check("初始差异标签", dialog.diff_label.text(), "差异：-")
@@ -72,6 +73,7 @@ print("== 按钮禁用 / 启用 ==")
 dialog.set_running(True)
 check("运行中刷新按钮禁用", dialog.refresh_button.isEnabled(), False)
 check("运行中同步按钮禁用", dialog.sync_button.isEnabled(), False)
+check("运行中跑批按钮禁用", dialog.batch_button.isEnabled(), False)
 dialog.set_running(False)
 check("结束后恢复可用", dialog.sync_button.isEnabled(), True)
 
@@ -136,6 +138,19 @@ try:
     check("points 参数透传", calls[-1][1].get("workers"), 1)
 
     done.clear()
+    fake_batch_result = {"ok": True, "workers": 32, "dry_run": True, "run_id": "1", "error": ""}
+    real_trigger_batch = action.trigger_batch
+    action.trigger_batch = lambda **kwargs: fake_batch_result
+    try:
+        worker = workers.ActionsWorker("batch", dry_run=True)
+        worker.sig_done.connect(lambda kind, result: done.append((kind, result)))
+        worker.run()
+        check("batch 任务派发", done[0][0], "batch")
+        check("batch 结果回传", done[0][1]["workers"], 32)
+    finally:
+        action.trigger_batch = real_trigger_batch
+
+    done.clear()
     worker = workers.ActionsWorker("nonsense")
     worker.sig_done.connect(lambda kind, result: done.append((kind, result)))
     worker.run()
@@ -151,6 +166,8 @@ dialog._done("status", {"ok": True, "local_count": 7, "mirror_count": 7,
 check("status 结果回填", "7 条" in dialog.local_label.text(), True)
 dialog._done("sync", {"ok": False, "error": "gh 401"})
 check("同步失败写进日志", "gh 401" in dialog.log.toPlainText(), True)
+dialog._done("batch", {"ok": True, "workers": 32, "dry_run": True, "run_id": "46200000000"})
+check("跑批结果写进日志", "已触发跑批" in dialog.log.toPlainText(), True)
 
 print()
 print("== 页面按钮 ==")

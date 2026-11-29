@@ -6,7 +6,7 @@ name: ilife798-pc
 #   3) push / PR 时只跑离线测试，不真的跑任务
 on:
   schedule:
-    - cron: "17 0 * * *" # UTC 00:17 = 北京时间 08:17
+    - cron: "0 16 * * *" # UTC 16:00 = 北京时间 00:00（凌晨 0 点跑）
   push:
     branches: [main]
     paths:
@@ -25,9 +25,9 @@ on:
         type: boolean
         default: false
       workers:
-        description: "账号级并发数"
+        description: "账号级并发数（0 = 最大：按账号数，最多 32）"
         type: string
-        default: "3"
+        default: "0"
       names:
         description: "只跑指定账号（名字或 uid，逗号分隔；留空=全部）"
         type: string
@@ -77,7 +77,7 @@ jobs:
       ILIFE798_SIGN_SALT: ${{ secrets.ILIFE798_SIGN_SALT }}
       ILIFE798_MINI_SIGN_SALT: ${{ secrets.ILIFE798_MINI_SIGN_SALT }}
       DRY_RUN: ${{ inputs.dry_run || 'false' }}
-      WORKERS: ${{ inputs.workers || '3' }}
+      WORKERS: ${{ inputs.workers || '0' }}
       NAMES: ${{ inputs.names || '' }}
       MAX_ROUNDS: ${{ inputs.max_rounds || '0' }}
     steps:
@@ -107,11 +107,16 @@ jobs:
 
       - name: 跑批
         run: |
+          # 并发默认最大：WORKERS=0/空 时按「有 token 的账号数」算，最多 32（batch 内部也会再兜底）
+          if [ -z "${WORKERS:-}" ] || [ "${WORKERS}" = "0" ]; then
+            WORKERS=$(python -c "import json,sys;d=json.load(open(sys.argv[1],encoding='utf-8'));print(max(1,min(len([a for a in d if isinstance(a,dict) and (a.get('app_token') or a.get('mini_token'))]),32)))" "$RUNNER_TEMP/accounts.json")
+            echo "并发：按账号数取最大 = $WORKERS"
+          fi
           args=(
             run
             --source "$RUNNER_TEMP/accounts.json"
             --mode parallel
-            --workers "${WORKERS:-3}"
+            --workers "${WORKERS}"
             --reports-dir reports
             --reports-keep 0
             --progress-lines

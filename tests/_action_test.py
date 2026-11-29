@@ -256,6 +256,50 @@ check("有结果时渲染出表", len(action.format_points(payload)) > 1, True)
 check("渲染含表头", "账号" in "".join(action.format_points(payload)), True)
 
 print()
+print("== 触发跑批（batch，并发默认最大） ==")
+batch_mirror = write(os.path.join(TMP, "batch-mirror.json"), [
+    entry("u1", "甲", app="t1"), entry("u2", "乙", mini="t2"), {"name": "无token", "uid": "u9"}])
+check("默认并发=带 token 的账号数", action.batch_workers_default(batch_mirror), 2)
+big = [entry("u%d" % i, "n%d" % i, app="t") for i in range(50)]
+big_path = write(os.path.join(TMP, "batch-big.json"), big)
+check("并发按上限封顶", action.batch_workers_default(big_path), min(50, action.max_parallel()))
+check("上限至少 1", action.max_parallel() >= 1, True)
+
+gh = FakeGh([FakeCompleted(0, b"", b""),
+             FakeCompleted(0, b'[{"databaseId": 777, "status": "queued", "createdAt": "x"}]', b"")])
+res = action.trigger_batch(dry_run=True, mirror_file=batch_mirror, runner=gh)
+check("batch 触发 ok", res["ok"], True)
+check("默认 dry-run", res["dry_run"], True)
+check("dry_run=true 透传", "dry_run=true" in gh.calls[0], True)
+check("workers 默认 2", "workers=2" in gh.calls[0], True)
+check("拿到 batch run id", res["run_id"], "777")
+check("跑的是 ilife798.yml", gh.calls[0][3], "ilife798.yml")
+
+gh = FakeGh([FakeCompleted(0, b"", b""),
+             FakeCompleted(0, b'[{"databaseId": 778, "status": "queued", "createdAt": "x"}]', b"")])
+live = action.trigger_batch(dry_run=False, workers=5, names="甲", max_rounds=2,
+                           mirror_file=batch_mirror, runner=gh)
+check("live dry_run=false", "dry_run=false" in gh.calls[0], True)
+check("指定 workers=5", "workers=5" in gh.calls[0], True)
+check("names 透传", "names=甲" in gh.calls[0], True)
+check("max_rounds 透传", "max_rounds=2" in gh.calls[0], True)
+
+gh = FakeGh([FakeCompleted(1, b"", b"HTTP 403")])
+check("触发失败带原因", "HTTP 403" in action.trigger_batch(mirror_file=batch_mirror, runner=gh)["error"], True)
+
+workflow_text = open(os.path.join(HERE, "..", ".github", "workflows", "ilife798.yml"), encoding="utf-8").read()
+check("定时改到北京 0 点（UTC16:00）", 'cron: "0 16 * * *"' in workflow_text, True)
+check("workflow 默认 workers=0（最大）", 'default: "0"' in workflow_text, True)
+
+real_trigger_batch = action.trigger_batch
+action.trigger_batch = lambda **kwargs: {"ok": True, "run_id": "9", "workers": 3,
+                                         "dry_run": True, "error": ""}
+try:
+    check("batch CLI 退出码 0", action.main(["batch", "--dry-run", "--file", batch_mirror]), 0)
+finally:
+    action.trigger_batch = real_trigger_batch
+
+print()
 print("== CLI ==")
 write(LOCAL, local)
 write(MIRROR, mirror)

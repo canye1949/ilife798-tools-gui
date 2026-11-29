@@ -242,7 +242,13 @@ def smoke(exe_path: str, workdir: Optional[str] = None, source: Optional[str] = 
     png = base + ".png"
     argv = [exe_path, "--smoke", png]
     if source and os.path.isfile(source):
-        argv += ["--source", source]
+        # 用副本：--smoke 会走启动清理（过期账号连凭证一起删），别让它改写仓库里的样例文件
+        sample_copy = os.path.join(workdir or created, "smoke-accounts.json")
+        try:
+            shutil.copyfile(source, sample_copy)
+            argv += ["--source", sample_copy]
+        except Exception:
+            argv += ["--source", source]
     env = dict(os.environ)
     env.setdefault("QT_QPA_PLATFORM", "offscreen")
     env.setdefault("PYTHONUTF8", "1")
