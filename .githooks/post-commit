@@ -1,0 +1,33 @@
+#!/bin/sh
+# post-commit：每次提交后把账号快照同步到 Actions（secret ILIFE798_ACCOUNTS）。
+#
+# 设计原则：**绝不让同步失败影响提交**。gh 没装/没登录/门禁断了，只写进日志。
+#
+# 启用（仓库根目录跑一次）：
+#     install-hooks.bat                        # Windows 双击
+#     git config core.hooksPath .githooks      # 等价命令
+#
+# 日志：.git/ilife798-sync.log
+# 想顺带把代码也推到远端：set ILIFE798_HOOK_GIT_PUSH=1（默认只同步账号，不 push 代码）
+set -u
+
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+cd "$root" || exit 0
+log="$root/.git/ilife798-sync.log"
+py="${ILIFE798_PY:-python}"
+
+{
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] post-commit sync → Actions"
+  PYTHONPATH=src PYTHONUTF8=1 "$py" src/ilife798_action.py sync --quiet 2>&1
+  echo "exit=$?"
+} >>"$log" 2>&1
+
+if [ "${ILIFE798_HOOK_GIT_PUSH:-0}" = "1" ]; then
+  {
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] git push"
+    git push 2>&1
+    echo "exit=$?"
+  } >>"$log" 2>&1
+fi
+
+exit 0

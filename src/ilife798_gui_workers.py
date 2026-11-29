@@ -268,6 +268,61 @@ class ScriptWorker(QThread):
             self.sig_done.emit(-1)
 
 
+class ActionsWorker(QThread):
+    """Actions 管理：给 ilife798_action 的 status / sync / points 包一层线程。
+
+    约定同其它 Worker：业务函数一行不改，线程里只调现成函数并把 log 回调转成 sig_log；
+    界面（主线程）只接信号，绝不在这里碰控件。
+    """
+
+    sig_log = Signal(str, str)
+    sig_done = Signal(str, object)   # (kind, result_dict)
+
+    def __init__(self, kind: str, **kwargs) -> None:
+        super().__init__()
+        self.kind = kind
+        self.kwargs = dict(kwargs)
+
+    def _emit_log(self, message: str) -> None:
+        text = str(message or "").strip()
+        if not text:
+            return
+        lowered = text.lower()
+        if ("失败" in text) or ("错误" in text) or ("error" in lowered) or ("超时" in text):
+            level = "err"
+        elif ("已上传" in text) or ("成功" in text) or ("已刷新" in text):
+            level = "ok"
+        elif ("dry-run" in lowered) or ("注意" in text) or ("待加入" in text):
+            level = "warn"
+        else:
+            level = "info"
+        self.sig_log.emit(text, level)
+
+    def run(self) -> None:  # noqa: D401 - QThread 入口
+        result: Dict[str, object] = {"ok": False, "error": "未知任务：%s" % self.kind}
+        try:
+            import ilife798_action as action
+        except Exception as exc:
+            self.sig_log.emit("Actions 模块加载失败：%s" % exc, "err")
+            self.sig_done.emit(self.kind, result)
+            return
+        try:
+            if self.kind == "status":
+                result = action.status(log=self._emit_log, **self.kwargs)
+            elif self.kind == "sync":
+                kwargs = dict(self.kwargs)
+                kwargs.setdefault("push", True)
+                result = action.sync(log=self._emit_log, **kwargs)
+            elif self.kind == "points":
+                result = action.points(log=self._emit_log, **self.kwargs)
+            else:
+                self.sig_log.emit(str(result["error"]), "err")
+        except Exception as exc:
+            self.sig_log.emit("执行失败：%s" % exc, "err")
+            result = {"ok": False, "error": str(exc)}
+        self.sig_done.emit(self.kind, result)
+
+
 class CaptchaWorker(QThread):
     """拉一张图形码；界面拿到 (key, png_bytes) 后显示。"""
 

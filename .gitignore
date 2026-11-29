@@ -38,6 +38,8 @@ dist/
 Thumbs.db
 
 tmp*/
+# 测试的 mkdtemp 目录（_sync_test / _action_test / _gui_* 在 CWD 下生成）
+ilife798-*/
 _fix.py
 
 

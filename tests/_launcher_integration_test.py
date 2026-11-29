@@ -156,6 +156,7 @@ menu_text = out_buf.getvalue()
 check("一级菜单不再列余额增长", "余额增长" in menu_text, False)
 check("快速跑批入口还在", "[2]" in menu_text, True)
 check("账号管理入口还在", "[3]" in menu_text, True)
+check("Actions 管理入口在 [7]", "Actions 管理" in menu_text and "[7]" in menu_text, True)
 
 # ---------------------------------------------------------------- 6. 一级菜单只剩 [3] 账号管理
 seq_backup = launch.ask
@@ -206,6 +207,19 @@ for key in ("e", "q", "l", "d", "s"):
         builtins.input = real_input
 check("按 e/q/l/d/s 不再直接调功能", handled, [])
 check("按 e/q/l/d/s 也不进 [3]", hub_calls, [])
+
+# [7] 进 Actions 管理（子进程入口，这里打桩，不真起进程）
+actions_calls = []
+real_actions_menu = launch.do_actions_menu
+launch.do_actions_menu = lambda: actions_calls.append(True)
+inputs = iter(["7", "0"])
+builtins.input = lambda prompt="": next(inputs, "0")
+try:
+    check("按 7 不退出菜单", launch.main([]), 0)
+finally:
+    builtins.input = real_input
+    launch.do_actions_menu = real_actions_menu
+check("按 7 进 Actions 管理一次", len(actions_calls), 1)
 
 # [0] / quit / exit 仍然退出
 for key in ("0", "quit", "exit"):

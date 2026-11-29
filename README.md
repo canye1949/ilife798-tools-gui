@@ -32,7 +32,7 @@ ILife798 App「积分任务」链路的 PC 移植版：纯 Python 标准库，�
 | 页面 | 干什么 |
 |---|---|
 | **跑批** | 账号源 / 并发 / 串并模式 / dry-run / 轮次上限 / 跑完关机 → 开始·停止 → 结果表（本轮结果与积分增量合并）+ 四块汇总指标 |
-| **账号** | 账号文件可单独选（只管本页）+ 清单（uid·通道·手机·配额·到期）+ 联网查可用积分与钱包 + 登录 / 改配额 / 改通道 / 删除 |
+| **账号** | 账号文件可单独选（只管本页）+ 清单（uid·通道·手机·配额·到期）+ 联网查可用积分与钱包 + 登录 / 改配额 / 改通道 / 删除 / **Actions 管理**（三边对数 · 同步上传 · 触发查积分，后台线程不冻界面） |
 | **设置** | 默认账号源、报告目录与保留份数、probe 与 selftest 入口、版本与致敬 |
 
 ![账号页](samples/shots/live-accounts.png)
@@ -116,9 +116,13 @@ CI 同一条流程：推 main → 装依赖 → PyInstaller 打包 → 跑 `--sm
 | `run.bat` / `gui.bat` | 命令行菜单 / 图形界面 启动脚本 |
 | `requirements.txt` | GUI 依赖（PySide6-Essentials；CLI 不需要） |
 | `src/ilife798_env.py` | 运行环境自检 + 自动补全（Python 版本 / 编码 / 标准库 / 目录 / 账号文件 / 网关） |
+| `src/ilife798_sync.py` | 把账号库推成仓库 secret：加完号跑一下，新号才会在 Actions 上跑（push / status / run） |
 | `setup.bat` | 双击做环境自检，能补的自动补 |
 | `.github/workflows/ilife798.yml` | GitHub Actions：push/PR 跑测试，定时/手动跑任务 |
+| `.github/workflows/points.yml` | 查积分（只读）：手动触发，查每个号的可用积分 + 钱包并出表 |
 | `.github/workflows/release.yml` | 发版：每次推 main 自动打包带启动脚本的 release |
+| `src/ilife798_action.py` | Actions 侧账号快照管理：三边对数 / 同步 / 单条增删 / 触发查积分（GUI 账号页「Actions 管理」按钮也是它） |
+| `.githooks/post-commit` + `install-hooks.bat` | 每次 commit 后自动把账号快照同步到 Actions（失败不影响提交） |
 | `run.bat` / `run-menu.bat` | 便携启动脚本（放进 release 压缩包，双击即用） |
 | `RELEASE-NOTE.txt` | 压缩包里的使用说明，发版时改名成 `使用说明.txt` |
 
@@ -708,10 +712,54 @@ git push -u origin main
 命令行等价：
 
 ```bash
-gh secret set ILIFE798_ACCOUNTS < accounts.json
+gh secret set ILIFE798_ACCOUNTS < accounts.json    # 手工一次性
+
+# 推荐：加完号（录入 / 登录 / 改通道）后跑一条命令就同步，不用背 gh 参数
+python src/ilife798_sync.py push     # 上传当前 accounts.json → ILIFE798_ACCOUNTS
+python src/ilife798_sync.py status   # 对比本地条数/体积与线上更新时间
+python src/ilife798_sync.py run      # 上传后立刻触发一轮（默认 dry-run，--live 才真跑）
 ```
 
-### 3. 触发
+启动器里有两个入口，走的是同一份实现（`ilife798_action.sync`）：
+`run.bat` → `[7] Actions 管理`（完整菜单：三边对数 / 同步 / 单号增删 / 查积分），
+或 `[3] 账号管理` → `[a] 同步到 Actions`（快捷版：先摆差异再问 y/N，传完可顺手 dry-run 一轮）。
+
+**Actions 读的是 secret 的静态快照**：加了号不跑 `push`，新号只在本地跑，定时任务还是老名单。
+单个 secret 上限 48 KB，号多了超限 `push` 会拦下并提示加 `--prune`（上传前去掉过期/停用的号）。
+
+### 3. 提交即同步（post-commit）
+
+每次 `git commit` 之后自动把账号快照推到 Actions，不用记得手动同步：
+
+```bash
+install-hooks.bat                    # 一次性启用（等价 git config core.hooksPath .githooks）
+```
+
+- 钩子 `.githooks/post-commit` 干的事就是 `python src/ilife798_action.py sync --quiet`；
+- **同步失败绝不影响提交**（gh 没装 / 没登录只写日志），日志在 `.git/ilife798-sync.log`；
+- 默认只同步账号，不 push 代码；想连代码一起推到远端：`set ILIFE798_HOOK_GIT_PUSH=1`；
+- 不想用时 `git config --unset core.hooksPath` 一条命令退回。
+
+### 4. Actions 侧账号管理（`src/ilife798_action.py`）
+
+GitHub secret **只写不读**——没有任何 API 能把 `ILIFE798_ACCOUNTS` 读回来，所以本程序在本地维护一份
+**镜像** `C:/ilife798/action-accounts.json`（Actions 上账号数据的本地副本），清单 / 差异 / 删号都基于它算。
+
+```bash
+python src/ilife798_action.py status           # 本地 / 镜像 / 线上 三边对数
+python src/ilife798_action.py sync             # 本地 → 镜像 → secret（--prune 同步删除，--dry-run 只看）
+python src/ilife798_action.py add --uid 6526…  # 把本地某个号加进 Actions（名字 / 手机号也能定位）
+python src/ilife798_action.py remove --uid …   # 从 Actions 删掉某个号
+python src/ilife798_action.py push             # 只上传镜像
+python src/ilife798_action.py                  # 交互菜单
+```
+
+启动器一级菜单 `[7] Actions 管理` 直接进这套菜单（子进程方式接入，和 `run.bat` 各入口同一套实现）。
+
+镜像默认**保留 Actions 独有的号**（本地换源不会顺手把它们删掉），真要删用 `--prune` 或 `remove`。
+本地登录拿到 uid 后，`add --uid <uid>` 一步就进 Actions 名单，不必手工编辑 JSON。
+
+### 5. 触发
 
 - **定时**：默认每天 UTC 00:17（北京时间 08:17）跑一次，见 `.github/workflows/ilife798.yml` 里的 `cron`。改时间就改这一行。
 - **手动**：Actions → `ilife798-pc` → Run workflow，可填 `dry_run` / `workers` / `names` / `max_rounds`。
@@ -721,6 +769,20 @@ gh secret set ILIFE798_ACCOUNTS < accounts.json
 
 - 在 job summary 里贴出每个账号的结果与合计得分；
 - 把 `reports/*.json` 作为 artifact 上传（保留 30 天）。
+
+### 6. 查积分（只读 workflow）
+
+`.github/workflows/points.yml`：每个号两次只读 GET（积分 + 钱包），**不发任何写请求**，可随时跑。
+
+```bash
+python src/ilife798_action.py points                # 触发 + 等结果 + 本地出表
+python src/ilife798_action.py points --names 甲,乙   # 只查指定账号
+python src/ilife798_action.py points --no-wait      # 只触发，回头在 Actions 看
+```
+
+Actions 页面也能手动 Run workflow（`查积分` → Run workflow，可填 `names` / `workers`）。
+跑完 job summary 里有一张表，`points.json` 作为 artifact 上传（保留 14 天），
+本地下载到 `C:/ilife798/action-points/<run id>/points.json`，并用 `ilife798_account_info` 的排版打印。
 
 ## 注意事项
 

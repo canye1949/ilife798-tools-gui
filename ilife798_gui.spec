@@ -56,6 +56,8 @@ a = Analysis(
         "ilife798_reports",
         "ilife798_balance",
         "ilife798_account_info",
+        "ilife798_action",
+        "ilife798_sync",
         "ilife798_captcha",
         "ilife798_gui_theme",
         "ilife798_gui_widgets",
