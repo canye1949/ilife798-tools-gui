@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # post-commit：每次提交后把账号快照同步到 Actions（secret ILIFE798_ACCOUNTS）。
 #
 # 设计原则：**绝不让同步失败影响提交**。gh 没装/没登录/门禁断了，只写进日志。
