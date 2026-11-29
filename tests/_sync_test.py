@@ -179,7 +179,15 @@ print()
 print("== CLI 入口 ==")
 check("push --dry-run 退出码 0", sync.main(["push", "--dry-run", "--file", good]), 0)
 check("省略子命令默认 push", sync.main(["--dry-run", "--file", good]), 0)
-check("status 退出码 0", sync.main(["status", "--file", good]), 0)
+
+# status 会真调 gh：CI 的 runner 上没装 gh，所以这里也打桩（否则测试依赖外部环境）
+real_run = sync.subprocess.run
+sync.subprocess.run = lambda argv, **kwargs: FakeCompleted(
+    0, b"ILIFE798_ACCOUNTS\t2026-11-29T11:21:46Z\n", b"")
+try:
+    check("status 退出码 0", sync.main(["status", "--file", good]), 0)
+finally:
+    sync.subprocess.run = real_run
 
 print()
 if ok:

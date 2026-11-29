@@ -4,6 +4,9 @@ name: Release
 on:
   push:
     branches: [main]
+    # 只改测试的提交不发版（打包产物里本来也不含 tests/）
+    paths-ignore:
+      - "tests/**"
   workflow_dispatch:
     inputs:
       tag:
