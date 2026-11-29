@@ -95,7 +95,14 @@ with open(DEMO, "w", encoding="utf-8") as _handle:
     _json_demo.dump(_rows, _handle, ensure_ascii=False, indent=2)
 demo = DEMO
 
-window = MainWindow(demo)
+# 界面用例用一份独立的 QSettings：本机跑过真界面的话 accounts_source 会指向真实账号库，
+# 账号页就会读到几十个真号，而这里断言的是样例文件。
+from PySide6.QtCore import QSettings as _QSettings
+
+_gui_settings = _QSettings(os.path.join(tempfile.mkdtemp(), "gui.ini"), _QSettings.IniFormat)
+_gui_settings.clear()
+
+window = MainWindow(demo, settings=_gui_settings)
 check("三个页面", window.stack.count(), 3)
 check("侧边栏三个入口", len(window.nav_buttons), 3)
 check("默认停在跑批页", window.stack.currentIndex(), 0)

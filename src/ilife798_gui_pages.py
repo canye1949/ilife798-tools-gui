@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QSettings, Qt, Signal
 from PySide6.QtGui import QDesktopServices
@@ -67,6 +67,12 @@ def _fmt(value: object, suffix: str = "") -> str:
     if value is None or value == "":
         return "-"
     return "%s%s" % (value, suffix)
+
+
+def _mask_phone(phone: str) -> str:
+    """列表里的手机号打码成 138****0001：认得出是哪个号就够，不把整串印在屏幕上。"""
+    phone = str(phone or "")
+    return phone[:3] + "****" + phone[-4:] if len(phone) > 7 else phone
 
 
 class BatchPage(QWidget):
@@ -539,6 +545,22 @@ class AccountsPage(QWidget):
         stats.addStretch(1)
         root.addLayout(stats)
 
+        # 搜手机号：只过滤下面这张表，不改账号文件；删除/改配额仍落在真实条目上
+        search_row = QHBoxLayout()
+        search_row.setSpacing(8)
+        search_row.addWidget(QLabel("搜手机号"))
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("手机号任意几位都行（1380 / 后 4 位 / 中间几位），也认 uid 和备注")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.setToolTip("只过滤下表，不动账号文件；清空即恢复全部；回车定位第一个命中")
+        self.search_edit.textChanged.connect(self.on_search_changed)
+        self.search_edit.returnPressed.connect(self.locate_first_match)
+        search_row.addWidget(self.search_edit, 1)
+        self.search_hint = QLabel("")
+        self.search_hint.setObjectName("CardHint")
+        search_row.addWidget(self.search_hint)
+        root.addLayout(search_row)
+
         card = Card()
         root.addWidget(card, 1)
         self.table = make_table(self.HEADERS, stretch_column=9)
@@ -633,11 +655,10 @@ class AccountsPage(QWidget):
         rows: List[List[str]] = []
         colors: List[List[Optional[str]]] = []
         tooltips: List[str] = []
-        for index, account in enumerate(self.accounts, start=1):
+        # 只画命中的号；index 仍是 self.accounts 里的原始位置，查积分结果按它对齐
+        for index, account in self.visible_accounts():
             uid = str(account.get("uid") or "")
-            phone = str(account.get("phone") or "")
-            if len(phone) > 7:
-                phone = phone[:3] + "****" + phone[-4:]
+            phone = _mask_phone(self._phone_of(account))
             channels = "+".join(
                 name for name, key in (("App", "app_token"), ("小程序", "mini_token")) if account.get(key)
             ) or "无"
@@ -646,7 +667,7 @@ class AccountsPage(QWidget):
             days = quota.days_left(raw)
             dead = quota.is_dead(raw)
             today_text = "已跑" if quota.ran_today(raw) else "可跑"
-            info = self.info_results[index - 1] if index - 1 < len(self.info_results) else {}
+            info = self.info_results[index] if index < len(self.info_results) else {}
             available = info.get("available")
             wallet = info.get("wallet_total")
             note = str(info.get("error") or "")
@@ -656,7 +677,7 @@ class AccountsPage(QWidget):
                 note = "积分取自任务列表"
             available_text = "未开通" if info.get("points_missing") else _fmt(available)
             rows.append([
-                str(index),
+                str(index + 1),
                 store.label_of(account),
                 (uid[:10] + "…") if len(uid) > 10 else (uid or "-"),
                 channels,
@@ -679,6 +700,7 @@ class AccountsPage(QWidget):
             colors.append(row_colors)
             tooltips.append("uid=%s" % uid)
         fill_table(self.table, rows, colors, tooltips)
+        self.update_search_hint(len(rows))
         dual = sum(1 for a in self.accounts if a.get("app_token") and a.get("mini_token"))
         near = 0
         import ilife798_quota as quota2
@@ -693,7 +715,67 @@ class AccountsPage(QWidget):
         self.tile_dual.set_value(str(dual), "accent")
         self.tile_points.set_value(str(total_points) if self.info_results else "-", "ok")
         self.tile_quota.set_value(str(near), "ok" if near == 0 else "normal")
-        self.sig_status.emit("账号 %d 个" % len(self.accounts))
+        if self.search_text():
+            self.sig_status.emit("账号 %d 个 · 筛出 %d 个" % (len(self.accounts), len(rows)))
+        else:
+            self.sig_status.emit("账号 %d 个" % len(self.accounts))
+
+    # ------------------------------------------------------------ 搜手机号
+
+    def search_text(self) -> str:
+        return self.search_edit.text().strip()
+
+    def _phone_of(self, account: Dict[str, object]) -> str:
+        """手机号优先取账号文件的原始条目：load_accounts 只留 uid/token，别的字段会丢。"""
+        uid = str(account.get("uid") or "")
+        raw = self.raw_entries.get(uid) or account
+        return str(raw.get("phone") or account.get("phone") or "")
+
+    def match_account(self, account: Dict[str, object]) -> bool:
+        """搜索词里的数字按「包含」匹配手机号（1380 / 后 4 位 / 中间几位都行）；
+        带字母等非数字时同时认 uid 与备注（备注就是 name 列）。"""
+        query = self.search_text()
+        if not query:
+            return True
+        digits = "".join(ch for ch in query if ch.isdigit())
+        phone_digits = "".join(ch for ch in self._phone_of(account) if ch.isdigit())
+        if digits and digits in phone_digits:
+            return True
+        needle = query.lower()
+        uid = str(account.get("uid") or "").lower()
+        return needle in uid or needle in str(store.label_of(account)).lower()
+
+    def visible_accounts(self) -> List[Tuple[int, Dict[str, object]]]:
+        """(原始下标, 账号)。表格行号 → 账号一律走这里，筛选后行号已经不等于列表下标。"""
+        return [(index, account) for index, account in enumerate(self.accounts)
+                if self.match_account(account)]
+
+    def on_search_changed(self, _text: str = "") -> None:
+        """搜索词一变就重画。先清选择：行号会变，留着旧选择会指到另一个号上。"""
+        self.table.clearSelection()
+        self.render()
+        self.on_selection()
+
+    def locate_first_match(self) -> None:
+        """回车：选中第一个命中的行并滚到可见处，省得自己找。"""
+        if self.table.rowCount() == 0:
+            self.sig_log.emit("没有匹配「%s」的账号" % self.search_text(), "warn")
+            return
+        self.table.selectRow(0)
+        self.table.scrollToItem(self.table.item(0, 0))
+        account = self.current_account()
+        if account is not None:
+            self.sig_log.emit("找到 %s（手机 %s）" % (
+                store.label_of(account), _mask_phone(self._phone_of(account)) or "-"), "ok")
+
+    def update_search_hint(self, matched: int) -> None:
+        if not self.search_text():
+            self.search_hint.setText("")
+            return
+        if matched:
+            self.search_hint.setText("匹配 %d / 共 %d" % (matched, len(self.accounts)))
+        else:
+            self.search_hint.setText("没有匹配（共 %d 个账号）" % len(self.accounts))
 
     # ------------------------------------------------------------ 联网查积分
 
@@ -727,8 +809,9 @@ class AccountsPage(QWidget):
 
     def current_account(self) -> Optional[Dict[str, object]]:
         row = selected_row(self.table)
-        if 0 <= row < len(self.accounts):
-            return self.accounts[row]
+        visible = self.visible_accounts()      # 选中的是「表里第几行」，不是账号列表下标
+        if 0 <= row < len(visible):
+            return visible[row][1]
         return None
 
     def on_selection(self) -> None:
