@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QVBoxLayout,
     QWidget,
 )
@@ -26,8 +27,8 @@ from PySide6.QtWidgets import (
 import ilife798_quota as quota
 import ilife798_store as store
 from ilife798_gui_theme import PALETTE
-from ilife798_gui_widgets import Card, ghost_button, primary_button
-from ilife798_gui_workers import CaptchaWorker, LoginWorker, SmsWorker, save_login
+from ilife798_gui_widgets import Card, LogView, ghost_button, primary_button
+from ilife798_gui_workers import ActionsWorker, CaptchaWorker, LoginWorker, SmsWorker, save_login
 
 
 class LoginDialog(QDialog):
@@ -387,6 +388,192 @@ class LoginDialog(QDialog):
             "ok",
         )
         self.accept()
+
+
+#: 关窗时仍在跑的 ActionsWorker 要留住引用，否则 Python 会回收它、线程里接着用已销毁的对象。
+_DETACHED_WORKERS: list = []
+
+
+class ActionsDialog(QDialog):
+    """Actions 管理：三边对数、同步上传、触发查积分。
+
+    和启动器 [7] 是同一套实现（ilife798_action），只是把 gh 调用与查积分丢进 ActionsWorker：
+    界面不冻，日志逐行进 LogView，结果回填到状态标签。
+    关窗时任务还没跑完会先问一句；确认后断开信号、worker 记到模块级列表等它自己结束 ——
+    points.json 和镜像都是写盘的，关窗不会丢结果。
+    """
+
+    def __init__(self, parent: Optional[QWidget] = None, auto_refresh: bool = True) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Actions 管理")
+        self.setMinimumSize(760, 580)
+        self.setModal(True)
+        self.worker: Optional[ActionsWorker] = None
+        self.last_points: Optional[Dict[str, object]] = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 18, 18, 18)
+        root.setSpacing(12)
+
+        title = QLabel("GitHub Actions")
+        title.setObjectName("PageTitle")
+        root.addWidget(title)
+        sub = QLabel("secret 只写不读：线上名单以本地镜像 action-accounts.json 为准")
+        sub.setObjectName("PageSub")
+        sub.setWordWrap(True)
+        root.addWidget(sub)
+
+        card = Card(hint="同步 = 本地账号库并进镜像 → 上传成仓库 secret；查积分是只读查询，不发任何写请求")
+        root.addWidget(card, 1)
+
+        self.local_label = QLabel("本地：-")
+        self.mirror_label = QLabel("镜像：-")
+        self.remote_label = QLabel("线上：-")
+        self.diff_label = QLabel("差异：-")
+        for line in (self.local_label, self.mirror_label, self.remote_label, self.diff_label):
+            line.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            line.setWordWrap(True)
+            card.add(line)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.refresh_button = ghost_button("刷新状态")
+        self.refresh_button.clicked.connect(self.refresh)
+        self.sync_button = primary_button("同步并上传")
+        self.sync_button.clicked.connect(self.sync_now)
+        self.points_button = ghost_button("触发查积分")
+        self.points_button.clicked.connect(self.run_points)
+        for widget in (self.refresh_button, self.sync_button, self.points_button):
+            row.addWidget(widget)
+        row.addStretch(1)
+        self.hint_label = QLabel("")
+        self.hint_label.setObjectName("CardHint")
+        row.addWidget(self.hint_label)
+        card.add_layout(row)
+
+        self.log = LogView()
+        self.log.setPlaceholderText("刷新 / 同步 / 查积分的输出都会出现在这里")
+        card.add(self.log, 1)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        close = ghost_button("关闭")
+        close.clicked.connect(self.close)
+        buttons.addWidget(close)
+        root.addLayout(buttons)
+
+        if auto_refresh:
+            self.refresh()
+
+    # ---------------------------------------------------------------- 展示
+
+    def append_log(self, text: str, level: str = "info") -> None:
+        self.log.append(str(text), level)
+
+    def apply_status(self, info: Optional[Dict[str, object]]) -> None:
+        """把 action.status() 的结果摊到四行标签上（纯展示，方便离屏测试）。"""
+        if not info or not info.get("ok", True):
+            self.local_label.setText("本地：读取失败（原因见日志）")
+            self.mirror_label.setText("镜像：-")
+            self.remote_label.setText("线上：-")
+            self.diff_label.setText("差异：-")
+            return
+        self.local_label.setText("本地：%s（%d 条）" % (info.get("local_path"), info.get("local_count") or 0))
+        self.mirror_label.setText("镜像：%s（%d 条）" % (info.get("mirror_path"), info.get("mirror_count") or 0))
+        self.remote_label.setText("线上：%s · 更新时间 %s" % (
+            "已配置" if info.get("remote_exists") else "没配", info.get("remote_updated_at") or "-"))
+        self.diff_label.setText("差异：待加入 %d · 待更新 %d · 镜像独有 %d" % (
+            len(info.get("added") or []), len(info.get("changed") or []), len(info.get("removed") or [])))
+
+    def set_running(self, running: bool) -> None:
+        for widget in (self.refresh_button, self.sync_button, self.points_button):
+            widget.setEnabled(not running)
+
+    # ---------------------------------------------------------------- 动作
+
+    def refresh(self) -> None:
+        self._start("status")
+
+    def sync_now(self) -> None:
+        self._start("sync")
+
+    def run_points(self) -> None:
+        self._start("points", names="", workers=3, wait=True, timeout_s=1800, poll_s=10)
+
+    def _start(self, kind: str, **kwargs) -> None:
+        if self.worker is not None and self.worker.isRunning():
+            self.append_log("还有任务在跑，等它结束再点", "warn")
+            return
+        self.worker = ActionsWorker(kind, **kwargs)
+        self.worker.sig_log.connect(self.append_log)
+        self.worker.sig_done.connect(self._done)
+        self.set_running(True)
+        self.hint_label.setText({
+            "status": "读取中…",
+            "sync": "同步中…",
+            "points": "已触发，等 Actions 跑完（可能几分钟）",
+        }.get(kind, ""))
+        if kind == "sync":
+            self.append_log("开始同步：本地 → 镜像 → secret", "accent")
+        self.worker.start()
+
+    def _done(self, kind: str, result) -> None:
+        self.set_running(False)
+        self.hint_label.setText("")
+        result = result or {}
+        if kind == "status":
+            self.apply_status(result)
+            if result.get("ok"):
+                self.append_log("状态已刷新", "ok")
+            else:
+                self.append_log("状态读取失败：%s" % (result.get("error") or "-"), "err")
+        elif kind == "sync":
+            if result.get("ok"):
+                self.append_log("已上传：镜像 %s 条（新增 %s · 更新 %s）" % (
+                    result.get("total"), result.get("added"), result.get("changed")), "ok")
+                self.refresh()
+            else:
+                self.append_log("同步失败：%s" % (result.get("error") or "-"), "err")
+        elif kind == "points":
+            if not result.get("ok"):
+                self.append_log("查积分失败：%s" % (result.get("error") or "-"), "err")
+                return
+            payload = result.get("payload")
+            self.last_points = payload if isinstance(payload, dict) else None
+            lines = []
+            try:
+                import ilife798_action as action
+                lines = action.format_points(self.last_points)
+            except Exception as exc:
+                self.append_log("结果排版失败：%s" % exc, "err")
+            if lines:
+                self.log.append_block(lines, "fg")
+            if result.get("path"):
+                self.append_log("结果文件：%s" % result["path"], "dim")
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt 约定
+        worker = self.worker
+        if worker is not None and worker.isRunning():
+            answer = QMessageBox.question(
+                self, "任务还在跑",
+                "当前任务还没结束。关闭窗口不会中断它（结果仍会写盘），要现在关掉吗？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                event.ignore()
+                return
+            for signal in (worker.sig_log, worker.sig_done):
+                try:
+                    signal.disconnect()
+                except Exception:
+                    pass
+            _DETACHED_WORKERS.append(worker)
+            worker.finished.connect(self._forget_worker)
+        super().closeEvent(event)
+
+    def _forget_worker(self) -> None:
+        worker = self.sender()
+        if worker in _DETACHED_WORKERS:
+            _DETACHED_WORKERS.remove(worker)
 
 
 class QuotaDialog(QDialog):

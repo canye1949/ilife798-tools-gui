@@ -32,7 +32,7 @@ ILife798 App「积分任务」链路的 PC 移植版：纯 Python 标准库，�
 | 页面 | 干什么 |
 |---|---|
 | **跑批** | 账号源 / 并发 / 串并模式 / dry-run / 轮次上限 / 跑完关机 → 开始·停止 → 结果表（本轮结果与积分增量合并）+ 四块汇总指标 |
-| **账号** | 账号文件可单独选（只管本页）+ 清单（uid·通道·手机·配额·到期）+ 联网查可用积分与钱包 + 登录 / 改配额 / 改通道 / 删除 |
+| **账号** | 账号文件可单独选（只管本页）+ 清单（uid·通道·手机·配额·到期）+ 联网查可用积分与钱包 + 登录 / 改配额 / 改通道 / 删除 / **Actions 管理**（三边对数 · 同步上传 · 触发查积分，后台线程不冻界面） |
 | **设置** | 默认账号源、报告目录与保留份数、probe 与 selftest 入口、版本与致敬 |
 
 ![账号页](samples/shots/live-accounts.png)
@@ -121,7 +121,7 @@ CI 同一条流程：推 main → 装依赖 → PyInstaller 打包 → 跑 `--sm
 | `.github/workflows/ilife798.yml` | GitHub Actions：push/PR 跑测试，定时/手动跑任务 |
 | `.github/workflows/points.yml` | 查积分（只读）：手动触发，查每个号的可用积分 + 钱包并出表 |
 | `.github/workflows/release.yml` | 发版：每次推 main 自动打包带启动脚本的 release |
-| `src/ilife798_action.py` | Actions 侧账号快照管理：三边对数 / 同步 / 单条增删 / 触发查积分 |
+| `src/ilife798_action.py` | Actions 侧账号快照管理：三边对数 / 同步 / 单条增删 / 触发查积分（GUI 账号页「Actions 管理」按钮也是它） |
 | `.githooks/post-commit` + `install-hooks.bat` | 每次 commit 后自动把账号快照同步到 Actions（失败不影响提交） |
 | `run.bat` / `run-menu.bat` | 便携启动脚本（放进 release 压缩包，双击即用） |
 | `RELEASE-NOTE.txt` | 压缩包里的使用说明，发版时改名成 `使用说明.txt` |
