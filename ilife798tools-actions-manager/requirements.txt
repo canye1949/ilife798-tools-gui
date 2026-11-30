@@ -1,0 +1,2 @@
+# 只用标准库：无需 pip install。
+# 需要外部命令：gh（GitHub CLI，已 gh auth login），仅 Actions 管理用。

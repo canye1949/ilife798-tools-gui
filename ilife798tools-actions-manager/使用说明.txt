@@ -1,0 +1,39 @@
+ilife798tools-actions-manager 使用说明
+==========================================
+
+这是「只管账号 + 只管 Actions」的单独程序，不含本地跑批。
+
+启动
+  双击 run.bat（需要 Python 3.8+，加到 PATH 里）
+
+菜单
+  [1] 账号清单              看名字 / 手机 / 通道 / 到期日
+  [2] 积分与余额明细        联网只读查 acc-score + 钱包
+  [3] 配额与到期            一屏看完谁快到期
+  [4] 录入账号              同 uid 只补空 token；新号必须填到期日
+  [5] 手机号登录            图形码 + 短信码，token 自动写进账号库
+  [6] 删除账号              删前先预览，再确认
+  [7] 修改到期日            2026-12-31 / 30 / +30d，也能改回不过期
+  [8] 补 / 删通道           App(1,1) 与 小程序(1,5) 分开管
+  [9] 换账号源              临时切到另一个 accounts.json
+  [a] Actions 管理          对数 / 同步 / 镜像增删 / 触发查积分
+  [s] 自检                  离线，不打网络
+  [0] 退出
+
+账号库在哪
+  默认 C:/ilife798/accounts.json
+  Actions 镜像 C:/ilife798/action-accounts.json
+  换目录：set ILIFE798_DATA_DIR=D:/ilife798
+
+Actions 管理要点
+  - 本地加了号 / 重新登录后，Actions 不会自己知道：要跑 [a] → [2] 同步
+  - 同步 = 本地账号库 → 镜像 → 仓库 secret ILIFE798_ACCOUNTS（要先 gh auth login）
+  - 镜像独有（Actions 有、本地没有）的号默认保留，确认要删就加 --prune
+  - [a] → [5] 触发查积分会等结果并下载 points.json，出「可用积分 / 累计积分 / 钱包」表
+
+这个程序不会做的事
+  不跑任务、不签到、不发 score-send、不写报告、不关机、不触发 Actions 跑批。
+  需要跑批请用原来的 ilife798-tools / 或在 Actions 页面手动 Run workflow。
+
+自检
+  python ilife798_actions.py selftest
