@@ -108,14 +108,16 @@ print("== 运行占用预检 ==")
 busy_dir = os.path.join(TMP, "busy-target")
 os.makedirs(busy_dir, exist_ok=True)
 open(os.path.join(busy_dir, "ILife798.exe"), "wb").close()
-check("没占用时返回空", exe_mod.busy_target(busy_dir, runner=make_runner()), "")
+check("没占用时返回空", exe_mod.busy_target(busy_dir, runner=make_runner(), platform="nt"), "")
 check("tasklist 命中就报占用",
       exe_mod.busy_target(busy_dir, runner=lambda argv, **kw: FakeCompleted(
-          0, b"ILife798.exe  22608 Console  1  12,345 K", b"")), "ILife798.exe")
+          0, b"ILife798.exe  22608 Console  1  12,345 K", b""), platform="nt"), "ILife798.exe")
 check("tasklist 起不来当作没占用",
-      exe_mod.busy_target(busy_dir, runner=lambda argv, **kw: (_ for _ in ()).throw(OSError("no tasklist"))), "")
+      exe_mod.busy_target(busy_dir, runner=lambda argv, **kw: (_ for _ in ()).throw(OSError("no tasklist")),
+                          platform="nt"), "")
+check("非 Windows 直接当作没占用", exe_mod.busy_target(busy_dir, platform="posix"), "")
 occupied = exe_mod.update(target=busy_dir, runner=lambda argv, **kw: FakeCompleted(
-    0, b"ILife798.exe  22608 Console  1  12,345 K", b""))
+    0, b"ILife798.exe  22608 Console  1  12,345 K", b""), platform="nt")
 check("占用时 update 提前失败", occupied["ok"], False)
 check("失败原因说清楚", "正在运行" in occupied["error"], True)
 
