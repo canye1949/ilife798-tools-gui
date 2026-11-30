@@ -1011,7 +1011,17 @@ HANDLERS = {
 }
 
 
+def _safe_stdio() -> None:
+    """控制台编码放不下中文时退化成 ?，别让打印把命令搞挂（CI / 英文 Windows 常见）。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except Exception:
+            pass
+
+
 def main(argv: Optional[List[str]] = None) -> int:
+    _safe_stdio()
     raw = list(sys.argv[1:] if argv is None else argv)
     if not raw:
         try:

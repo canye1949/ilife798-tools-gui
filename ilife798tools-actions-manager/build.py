@@ -23,6 +23,14 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACKAGE = "ilife798tools-actions-manager"
+
+# CI 的 Windows 控制台默认 cp1252，打印中文会直接抛 UnicodeEncodeError 把打包搞挂；
+# 编码不认得就换成 ?，别让一句日志毁掉整个构建。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors="replace")
+    except Exception:
+        pass
 #: 打进包里的模块：账号管理 + Actions 管理，没有跑批模块
 MODULES = (
     "ilife798_actions.py",
