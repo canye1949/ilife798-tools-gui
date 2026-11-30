@@ -75,7 +75,7 @@ python ilife798_actions.py selftest              # 离线自检（不打网络�
 
 ```bash
 cd src && python ilife798_actions.py selftest     # 签名 / 账号读写 / 配额 / 合并 / 只读约束
-cd tests && python _actions_manager_test.py       # 56 项离线回归（gh 全部打桩）
+cd tests && python _actions_manager_test.py       # 68 项离线回归（gh 全部打桩）
 ```
 
 ## 打包
