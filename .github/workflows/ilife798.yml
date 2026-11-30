@@ -39,6 +39,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 concurrency:
   group: ilife798-${{ github.ref }}
@@ -161,57 +162,32 @@ jobs:
           PY
           cat reports/summary.md >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 邮件通知
+      - name: 发通知（GitHub Issue）
         if: always()
         continue-on-error: true
         env:
-          MAIL_TO: ${{ secrets.MAIL_TO || 'afroxyn@outlook.com' }}
-          MAIL_USER: ${{ secrets.MAIL_USER }}
-          MAIL_PASS: ${{ secrets.MAIL_PASS }}
-          MAIL_SMTP: ${{ secrets.MAIL_SMTP }}
-          MAIL_PORT: ${{ secrets.MAIL_PORT }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           JOB_STATUS: ${{ job.status }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          if [ -z "${MAIL_USER}" ] || [ -z "${MAIL_PASS}" ]; then
-            echo "没有配置 MAIL_USER / MAIL_PASS（邮箱账号 + 授权码），跳过邮件通知"
-            exit 0
+          SUMMARY=reports/summary.md
+          if [ ! -f "$SUMMARY" ]; then echo "（没有生成汇总文件，结果见 Actions 日志）" > "$SUMMARY"; fi
+          {
+            echo "@canye1949 跑批结束（${JOB_STATUS}）"
+            echo
+            cat "$SUMMARY"
+            echo
+            echo "查看本次运行：${RUN_URL}"
+          } > reports/notify.md
+          NUM=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 \
+                  --json number,title \
+                  --jq '.[] | select(.title=="ILife798 跑批通知") | .number' | head -n 1)
+          if [ -z "$NUM" ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "ILife798 跑批通知" \
+              --assignee canye1949 --body-file reports/notify.md
+          else
+            gh issue comment "$NUM" --repo "$GITHUB_REPOSITORY" --body-file reports/notify.md
           fi
-          python - <<'PY'
-          import os, smtplib
-          from email.message import EmailMessage
-
-          body = ""
-          try:
-              body = open("reports/summary.md", encoding="utf-8").read()
-          except OSError:
-              body = "（没有生成汇总文件，结果见 Actions 日志）"
-
-          to = os.environ.get("MAIL_TO") or ""
-          user = os.environ.get("MAIL_USER") or ""
-          password = os.environ.get("MAIL_PASS") or ""
-          host = os.environ.get("MAIL_SMTP") or "smtp.qq.com"
-          port = int(os.environ.get("MAIL_PORT") or 465)
-          status = os.environ.get("JOB_STATUS") or "unknown"
-          url = os.environ.get("RUN_URL") or ""
-
-          msg = EmailMessage()
-          msg["Subject"] = "ILife798 跑批结束（%s）" % status
-          msg["From"] = user
-          msg["To"] = to
-          msg.set_content(body + "\n\n查看本次运行：%s\n" % url)
-
-          if port == 465:
-              server = smtplib.SMTP_SSL(host, port, timeout=30)
-          else:
-              server = smtplib.SMTP(host, port, timeout=30)
-          with server as smtp:
-              if port != 465:
-                  smtp.starttls()
-              smtp.login(user, password)
-              smtp.send_message(msg)
-          print("邮件已发送：%s → %s" % (user, to))
-          PY
 
       - name: 上传报告
         if: always()
