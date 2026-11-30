@@ -6,7 +6,7 @@ name: ilife798-pc
 #   3) push / PR 时只跑离线测试，不真的跑任务
 on:
   schedule:
-    - cron: "0 16 * * *" # UTC 16:00 = 北京时间 00:00（凌晨 0 点跑）
+    - cron: "0 17 * * *" # UTC 17:00 = 北京时间 01:00（凌晨 1 点跑）
   push:
     branches: [main]
     paths:
@@ -134,7 +134,8 @@ jobs:
       - name: 写汇总
         if: always()
         run: |
-          python - >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          mkdir -p reports
+          python - > reports/summary.md <<'PY'
           import glob, json, os
 
           files = sorted(glob.glob("reports/*.json"), key=os.path.getmtime)
@@ -157,6 +158,59 @@ jobs:
           for item in report.get("accounts") or []:
               print("| %s | %s | %s |" % (
                   item.get("label"), item.get("message"), "是" if item.get("verified") else "否"))
+          PY
+          cat reports/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 邮件通知
+        if: always()
+        continue-on-error: true
+        env:
+          MAIL_TO: ${{ secrets.MAIL_TO || 'l7esy@outlook.com' }}
+          MAIL_USER: ${{ secrets.MAIL_USER }}
+          MAIL_PASS: ${{ secrets.MAIL_PASS }}
+          MAIL_SMTP: ${{ secrets.MAIL_SMTP }}
+          MAIL_PORT: ${{ secrets.MAIL_PORT }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "${MAIL_USER}" ] || [ -z "${MAIL_PASS}" ]; then
+            echo "没有配置 MAIL_USER / MAIL_PASS（邮箱账号 + 授权码），跳过邮件通知"
+            exit 0
+          fi
+          python - <<'PY'
+          import os, smtplib
+          from email.message import EmailMessage
+
+          body = ""
+          try:
+              body = open("reports/summary.md", encoding="utf-8").read()
+          except OSError:
+              body = "（没有生成汇总文件，结果见 Actions 日志）"
+
+          to = os.environ.get("MAIL_TO") or ""
+          user = os.environ.get("MAIL_USER") or ""
+          password = os.environ.get("MAIL_PASS") or ""
+          host = os.environ.get("MAIL_SMTP") or "smtp.qq.com"
+          port = int(os.environ.get("MAIL_PORT") or 465)
+          status = os.environ.get("JOB_STATUS") or "unknown"
+          url = os.environ.get("RUN_URL") or ""
+
+          msg = EmailMessage()
+          msg["Subject"] = "ILife798 跑批结束（%s）" % status
+          msg["From"] = user
+          msg["To"] = to
+          msg.set_content(body + "\n\n查看本次运行：%s\n" % url)
+
+          if port == 465:
+              server = smtplib.SMTP_SSL(host, port, timeout=30)
+          else:
+              server = smtplib.SMTP(host, port, timeout=30)
+          with server as smtp:
+              if port != 465:
+                  smtp.starttls()
+              smtp.login(user, password)
+              smtp.send_message(msg)
+          print("邮件已发送：%s → %s" % (user, to))
           PY
 
       - name: 上传报告
