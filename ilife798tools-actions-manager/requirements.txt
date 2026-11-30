@@ -1,2 +1,6 @@
-# 只用标准库：无需 pip install。
-# 需要外部命令：gh（GitHub CLI，已 gh auth login），仅 Actions 管理用。
+# 图形界面（run.bat / ILife798ActionsManager.exe 需要）
+# 用 PySide6-Essentials 而不是完整 PySide6：少带 QtWebEngine/QtCharts 等 500MB 模块
+PySide6-Essentials>=6.8,<6.10
+
+# 命令行版（menu.bat）纯标准库，不需要上面这条。
+# Actions 管理需要外部命令：gh（GitHub CLI，已 gh auth login）。

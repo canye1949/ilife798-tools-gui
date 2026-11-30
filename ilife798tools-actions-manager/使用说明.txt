@@ -1,39 +1,42 @@
 ilife798tools-actions-manager 使用说明
 ==========================================
 
-这是「只管账号 + 只管 Actions」的单独程序，不含本地跑批。
+「只管账号 + 只管 Actions」的单独程序，有图形界面，不含本地跑批。
 
 启动
-  双击 run.bat（需要 Python 3.8+，加到 PATH 里）
+  双击 run.bat            → 图形界面（推荐；第一次要先装依赖，见下）
+  双击 ILife798ActionsManager.exe → 免安装图形界面（release 里的 exe 包）
+  双击 menu.bat           → 命令行菜单（不需要装任何东西）
 
-菜单
-  [1] 账号清单              看名字 / 手机 / 通道 / 到期日
-  [2] 积分与余额明细        联网只读查 acc-score + 钱包
-  [3] 配额与到期            一屏看完谁快到期
-  [4] 录入账号              同 uid 只补空 token；新号必须填到期日
-  [5] 手机号登录            图形码 + 短信码，token 自动写进账号库
-  [6] 删除账号              删前先预览，再确认
-  [7] 修改到期日            2026-12-31 / 30 / +30d，也能改回不过期
-  [8] 补 / 删通道           App(1,1) 与 小程序(1,5) 分开管
-  [9] 换账号源              临时切到另一个 accounts.json
-  [a] Actions 管理          对数 / 同步 / 镜像增删 / 触发查积分
-  [s] 自检                  离线，不打网络
-  [0] 退出
+第一次用图形界面
+  装一次依赖：pip install -r requirements.txt
+  没有 PySide6 时 run.bat 会提示装，装不上就先用 menu.bat
+
+界面怎么用
+  左侧「账号」
+    账号文件   现在是哪份 accounts.json（可以换成另一份来看）
+    刷新清单   重读文件
+    联网查积分 只读查询：可用积分 / 累计积分 / 钱包（不会改任何东西）
+    搜手机号   只过滤下表，不改文件
+    下面一排按钮：登录选中账号 / 登录新账号 / 改配额 / 改通道 / 复制 uid / 删除选中账号
+  左侧「Actions」
+    刷新状态   本地 / 镜像 / 线上 secret 三边对数
+    同步并上传 本地账号库 → 镜像 → 仓库 secret ILIFE798_ACCOUNTS（要先 gh auth login）
+    加进 / 移出镜像   按 uid / 名字 / 手机号单独动一条
+    触发查积分 跑 points.yml，等结果并取回，出「可用积分 / 累计积分 / 钱包」表
+    看最近结果 读上一次下载到本地的 points.json
+  左侧「日志」   所有输出在这里，可导出
+  状态栏       左边是账号库路径，右边是当前状态
 
 账号库在哪
   默认 C:/ilife798/accounts.json
   Actions 镜像 C:/ilife798/action-accounts.json
   换目录：set ILIFE798_DATA_DIR=D:/ilife798
 
-Actions 管理要点
-  - 本地加了号 / 重新登录后，Actions 不会自己知道：要跑 [a] → [2] 同步
-  - 同步 = 本地账号库 → 镜像 → 仓库 secret ILIFE798_ACCOUNTS（要先 gh auth login）
-  - 镜像独有（Actions 有、本地没有）的号默认保留，确认要删就加 --prune
-  - [a] → [5] 触发查积分会等结果并下载 points.json，出「可用积分 / 累计积分 / 钱包」表
-
 这个程序不会做的事
   不跑任务、不签到、不发 score-send、不写报告、不关机、不触发 Actions 跑批。
   需要跑批请用原来的 ilife798-tools / 或在 Actions 页面手动 Run workflow。
 
-自检
+自检（都可以离线跑）
   python ilife798_actions.py selftest
+  python _gui_actions_manager_test.py        （在 tests 目录；没有 PySide6 会跳过）

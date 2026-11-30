@@ -123,7 +123,7 @@ CI 同一条流程：推 main → 装依赖 → PyInstaller 打包 → 跑 `--sm
 | `.github/workflows/points.yml` | 查积分（只读）：手动触发，查每个号的可用积分 + 钱包并出表 |
 | `.github/workflows/release.yml` | 发版：每次推 main 自动打包带启动脚本的 release |
 | `src/ilife798_action.py` | Actions 侧账号快照管理：三边对数 / 同步 / 单条增删 / 触发跑批 / 触发查积分（GUI 账号页「Actions 管理」按钮也是它） |
-| `ilife798tools-actions-manager/` | **单独程序**：只保留账号管理 + Actions 管理，删掉本地跑批（`python build.py` 打成 `ilife798tools-actions-manager-<tag>.zip`） |
+| `ilife798tools-actions-manager/` | **单独程序（有 GUI）**：只保留账号管理 + Actions 管理，删掉本地跑批；`build.py` 打源码 zip，`ilife798_actions_manager.spec` 打 exe |
 | `.githooks/post-commit` + `install-hooks.bat` | 每次 commit 后自动把账号快照同步到 Actions（失败不影响提交） |
 | `run.bat` / `run-menu.bat` | 便携启动脚本（放进 release 压缩包，双击即用） |
 | `RELEASE-NOTE.txt` | 压缩包里的使用说明，发版时改名成 `使用说明.txt` |
@@ -347,15 +347,21 @@ python src/ilife798_pc.py login --phone 13800000000 --no-save
 
 ### 单独程序：ilife798tools-actions-manager
 
-只留「管账号」和「管 Actions」，本地跑批整套去掉。
+只留「管账号」和「管 Actions」，本地跑批整套去掉；**有图形界面**（账号页 + Actions 页 + 日志窗），
+命令行菜单保留作脚本入口。
 
 ```bash
-cd ilife798tools-actions-manager/src
-python ilife798_actions.py                # 交互菜单（账号 / Actions 两个入口）
-python ilife798_actions.py selftest       # 离线自检
-cd ../tests && python _actions_manager_test.py   # 离线回归（gh 全打桩）
+cd ilife798tools-actions-manager
+run.bat                                   # 图形界面（需要 pip install -r requirements.txt）
+menu.bat                                  # 命令行菜单（纯标准库）
+python src/ilife798_gui.py                # 不经 bat 直接跑 GUI
 
-cd .. && python build.py v2026.12.01-1    # → ilife798tools-actions-manager-v2026.12.01-1.zip
+cd src && python ilife798_actions.py selftest      # 离线自检（命令行）
+cd tests && python _actions_manager_test.py        # 68 项离线回归（gh 全打桩）
+cd tests && python _gui_actions_manager_test.py    # GUI 离屏回归 + --smoke 端到端
+
+cd .. && python build.py v2026.12.01-1              # → ilife798tools-actions-manager-<tag>.zip
+python -m PyInstaller --clean --noconfirm ilife798_actions_manager.spec   # → exe
 ```
 
 | 留下 | 去掉 |
@@ -379,7 +385,8 @@ git push origin main                                       # push 触发 release
 ```
 
 `release.yml` 每次 push 到 `main` 都会：跑 selftest（含 actions-manager 自检 + 回归）→ 打 `ilife798-tools-<tag>.zip`（启动脚本 + 源码）→
-打 `ilife798tools-actions-manager-<tag>.zip`（单独程序）→ PyInstaller 打 `ilife798-exe-<tag>-win64.zip` → `--smoke` 自检 → `gh release create`。
+打 `ilife798tools-actions-manager-<tag>.zip`（单独程序源码）→ PyInstaller 打 `ilife798tools-actions-manager-exe-<tag>-win64.zip`（GUI exe，`--smoke` 自检）→
+PyInstaller 打 `ilife798-exe-<tag>-win64.zip` → `--smoke` 自检 → `gh release create`。
 本地手动发版：
 
 ```bash

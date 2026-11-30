@@ -113,6 +113,31 @@ jobs:
           if (-not (Select-String -Path "$smoke.txt" -Pattern "status=OK" -Quiet)) { Write-Error "exe 自检失败"; exit 1 }
           Compress-Archive -Path "dist/ILife798" -DestinationPath "ilife798-exe-${{ steps.ver.outputs.tag }}-win64.zip" -Force
 
+      - name: 打包 ilife798tools-actions-manager exe
+        shell: pwsh
+        run: |
+          $env:PYTHONUTF8 = '1'
+          # GUI 回归（离屏；依赖已经在这个步骤之前装好）
+          Push-Location 'ilife798tools-actions-manager/tests'
+          python _gui_actions_manager_test.py
+          if ($LASTEXITCODE -ne 0) { Write-Error 'actions-manager GUI 回归不通过'; exit 1 }
+          Pop-Location
+          Push-Location 'ilife798tools-actions-manager'
+          python -m PyInstaller --clean --noconfirm ilife798_actions_manager.spec
+          if ($LASTEXITCODE -ne 0) { Write-Error 'actions-manager exe 打包失败'; exit 1 }
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $smoke = "${{ github.workspace }}/build/am-smoke.png"
+          # 窗口程序（GUI 子系统）必须 Start-Process -Wait，否则 PowerShell 不等它跑完
+          $proc = Start-Process -FilePath ".\dist\ILife798ActionsManager\ILife798ActionsManager.exe" `
+            -ArgumentList "--smoke","$smoke","--source","../samples/demo-accounts.json" `
+            -PassThru -Wait
+          Write-Host "actions-manager smoke exit=\$($proc.ExitCode)"
+          Get-Content "$smoke.txt"
+          if (-not (Select-String -Path "$smoke.txt" -Pattern "status=OK" -Quiet)) { Write-Error "actions-manager exe 自检失败"; exit 1 }
+          Compress-Archive -Path "dist/ILife798ActionsManager" -DestinationPath "../ilife798tools-actions-manager-exe-${{ steps.ver.outputs.tag }}-win64.zip" -Force
+          Pop-Location
+          Get-ChildItem 'ilife798tools-actions-manager-exe-*.zip' -ErrorAction SilentlyContinue | Select-Object Name,Length
+
       - name: 发布 Release
         shell: pwsh
         env:
@@ -123,5 +148,6 @@ jobs:
           $body = "启动器版工具包，解压即用。`n`n- run.bat 双击进主菜单（跑批 / 账号管理 / 自检）`n- run-menu.bat 直接进批量任务控制台`n- tools\ 程序本体，纯标准库，Python 3.8+`n`n需要 Python 3.8+，账号与积分基线落在 C:/ilife798/。`n本次构建：${{ github.sha }}"
           $exe = "ilife798-exe-$tag-win64.zip"
           $am = "ilife798tools-actions-manager-$tag.zip"
-          gh release create $tag $zip $exe $am --title $tag --notes $body --generate-notes
+          $amexe = "ilife798tools-actions-manager-exe-$tag-win64.zip"
+          gh release create $tag $zip $exe $am $amexe --title $tag --notes $body --generate-notes
           gh release view $tag --json tagName,assets --jq '.tagName, (.assets[].name)'

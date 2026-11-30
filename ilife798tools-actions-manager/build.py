@@ -33,6 +33,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 #: 打进包里的模块：账号管理 + Actions 管理，没有跑批模块
 MODULES = (
+    # 命令行走这些（纯标准库）
     "ilife798_actions.py",
     "ilife798_api.py",
     "ilife798_store.py",
@@ -42,6 +43,15 @@ MODULES = (
     "ilife798_account_info.py",
     "ilife798_captcha.py",
     "ilife798_captcha_gui.py",
+    # 图形界面（需要 PySide6；exe 包已经把它打进去了）
+    "ilife798_gui.py",
+    "ilife798_gui_main.py",
+    "ilife798_gui_actions.py",
+    "ilife798_gui_pages.py",
+    "ilife798_gui_dialogs.py",
+    "ilife798_gui_workers.py",
+    "ilife798_gui_theme.py",
+    "ilife798_gui_widgets.py",
 )
 EXTRAS = ("accounts.example.json",)
 
@@ -67,7 +77,7 @@ def build(tag: str, out_dir: str = "") -> str:
     if os.path.isdir(staging):
         shutil.rmtree(staging)
     os.makedirs(os.path.join(staging, "tools"))
-    for name in ("run.bat", "README.md", "使用说明.txt"):
+    for name in ("run.bat", "menu.bat", "README.md", "使用说明.txt", "requirements.txt"):
         source = os.path.join(HERE, name)
         if os.path.exists(source):
             shutil.copyfile(source, os.path.join(staging, name))
