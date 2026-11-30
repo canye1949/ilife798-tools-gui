@@ -810,7 +810,7 @@ python src/ilife798_action.py                  # 交互菜单
 ### 5. 触发
 
 - **定时**：默认每天 UTC 17:00（**北京时间 01:00 / 凌晨 1 点**）跑一次，见 `.github/workflows/ilife798.yml` 里的 `cron`。改时间就改这一行（UTC = 北京 - 8 小时）。
-- **邮件**：跑完自动发一封邮件（成功/失败都发）。仓库 Settings → Secrets 里配 `MAIL_USER`（发件邮箱）与 `MAIL_PASS`（授权码）即可，收件人默认走 `MAIL_TO`，不配就是 l7esy@outlook.com；`MAIL_SMTP` / `MAIL_PORT` 可选（默认 smtp.qq.com:465）。
+- **邮件**：跑完自动发一封邮件（成功/失败都发）。仓库 Settings → Secrets 里配 `MAIL_USER`（发件邮箱）与 `MAIL_PASS`（授权码）即可，收件人默认走 `MAIL_TO`，不配就是 afroxyn@outlook.com；`MAIL_SMTP` / `MAIL_PORT` 可选（默认 smtp.qq.com:465）。
 - **并发**：默认取**最大** —— `workers: 0` 时按「有 token 的账号数」算，上限 32（同一出口 IP 有频控，再高只会多吃退避）。
 - **手动**：Actions → `ilife798-pc` → Run workflow，可填 `dry_run` / `workers`（留 0 = 最大） / `names` / `max_rounds`。
 - **测试**：push 或 PR 改动 `*.py`、`tests/**`、workflow 时只跑离线测试，不发任何写请求。

@@ -165,7 +165,7 @@ jobs:
         if: always()
         continue-on-error: true
         env:
-          MAIL_TO: ${{ secrets.MAIL_TO || 'l7esy@outlook.com' }}
+          MAIL_TO: ${{ secrets.MAIL_TO || 'afroxyn@outlook.com' }}
           MAIL_USER: ${{ secrets.MAIL_USER }}
           MAIL_PASS: ${{ secrets.MAIL_PASS }}
           MAIL_SMTP: ${{ secrets.MAIL_SMTP }}
