@@ -288,8 +288,9 @@ gh = FakeGh([FakeCompleted(1, b"", b"HTTP 403")])
 check("触发失败带原因", "HTTP 403" in action.trigger_batch(mirror_file=batch_mirror, runner=gh)["error"], True)
 
 workflow_text = open(os.path.join(HERE, "..", ".github", "workflows", "ilife798.yml"), encoding="utf-8").read()
-check("定时改到北京 0 点（UTC16:00）", 'cron: "0 16 * * *"' in workflow_text, True)
+check("定时改到北京 1 点（UTC17:00）", 'cron: "0 17 * * *"' in workflow_text, True)
 check("workflow 默认 workers=0（最大）", 'default: "0"' in workflow_text, True)
+check("跑完发邮件：workflow 有邮件通知步骤", "邮件通知" in workflow_text and "MAIL_PASS" in workflow_text, True)
 
 real_trigger_batch = action.trigger_batch
 action.trigger_batch = lambda **kwargs: {"ok": True, "run_id": "9", "workers": 3,
