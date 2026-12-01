@@ -6,7 +6,7 @@ name: ilife798-pc
 #   3) push / PR 时只跑离线测试，不真的跑任务
 on:
   schedule:
-    - cron: "0 17 * * *" # UTC 17:00 = 北京时间 01:00（凌晨 1 点跑）
+    - cron: "30 15 * * *" # UTC 15:30 = 北京时间 23:30（晚上 11 点半跑）
   push:
     branches: [main]
     paths:

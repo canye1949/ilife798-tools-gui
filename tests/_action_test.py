@@ -288,7 +288,7 @@ gh = FakeGh([FakeCompleted(1, b"", b"HTTP 403")])
 check("触发失败带原因", "HTTP 403" in action.trigger_batch(mirror_file=batch_mirror, runner=gh)["error"], True)
 
 workflow_text = open(os.path.join(HERE, "..", ".github", "workflows", "ilife798.yml"), encoding="utf-8").read()
-check("定时改到北京 1 点（UTC17:00）", 'cron: "0 17 * * *"' in workflow_text, True)
+check("定时改到北京 23:30（UTC15:30）", 'cron: "30 15 * * *"' in workflow_text, True)
 check("workflow 默认 workers=0（最大）", 'default: "0"' in workflow_text, True)
 check("跑完发通知：workflow 有 GitHub Issue 通知步骤", "发通知（GitHub Issue）" in workflow_text and "gh issue create" in workflow_text, True)
 

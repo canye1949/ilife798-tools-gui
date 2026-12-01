@@ -809,7 +809,7 @@ python src/ilife798_action.py                  # 交互菜单
 
 ### 5. 触发
 
-- **定时**：默认每天 UTC 17:00（**北京时间 01:00 / 凌晨 1 点**）跑一次，见 `.github/workflows/ilife798.yml` 里的 `cron`。改时间就改这一行（UTC = 北京 - 8 小时）。
+- **定时**：默认每天 UTC 15:30（**北京时间 23:30 / 晚上 11 点半**）跑一次，见 `.github/workflows/ilife798.yml` 里的 `cron`。改时间就改这一行（UTC = 北京 - 8 小时）。
 - **跑完通知**：跑批结束（成功/失败都算）会在仓库里写一条「ILife798 跑批通知」issue/评论并 @canye1949，GitHub 会把这封通知邮件发到账号绑定邮箱；没有 issue 时自动新建。
   之所以不用 SMTP：Outlook 个人账号的基础认证已被微软关闭（535 `basic authentication is disabled`），应用密码也发不出去；换 QQ/163 或 Microsoft Graph OAuth 才走直发邮件。
 - **并发**：默认取**最大** —— `workers: 0` 时按「有 token 的账号数」算，上限 32（同一出口 IP 有频控，再高只会多吃退避）。
