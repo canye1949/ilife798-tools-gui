@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import sys
@@ -505,6 +506,7 @@ class AccountsPage(QWidget):
         self.paths: List[str] = []
         self.info_results: List[Dict[str, object]] = []
         self.info_worker: Optional[InfoWorker] = None
+        self.exchange_pending = {}  # 当前会话中，同一账号的未决兑换不能再次提交
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 22, 24, 18)
@@ -517,6 +519,10 @@ class AccountsPage(QWidget):
         self.info_button = primary_button("联网查积分")
         self.info_button.clicked.connect(self.fetch_info)
         header.add_action(self.info_button)
+        self.batch_exchange_button = ghost_button("全部账号兑换")
+        self.batch_exchange_button.setToolTip("预览当前账号来源的全部账号（不受搜索筛选影响）")
+        self.batch_exchange_button.clicked.connect(self.open_batch_exchange)
+        header.add_action(self.batch_exchange_button)
         root.addWidget(header)
 
         # 查积分用哪份 accounts.json：本页独立一份，选完不影响跑批页
@@ -581,6 +587,11 @@ class AccountsPage(QWidget):
         self.channel_button = ghost_button("改通道")
         self.channel_button.clicked.connect(self.edit_channels)
         actions.addWidget(self.channel_button)
+        self.exchange_button = ghost_button("积分兑换")
+        self.exchange_button.setToolTip("选中已登录 App 通道的账号后，查询钱包并确认单笔兑换")
+        self.exchange_button.setEnabled(False)
+        self.exchange_button.clicked.connect(self.open_exchange)
+        actions.addWidget(self.exchange_button)
         self.copy_button = ghost_button("复制 uid")
         self.copy_button.clicked.connect(self.copy_uid)
         actions.addWidget(self.copy_button)
@@ -815,10 +826,66 @@ class AccountsPage(QWidget):
         return None
 
     def on_selection(self) -> None:
-        has = self.current_account() is not None
+        account = self.current_account()
+        has = account is not None
         for button in (self.login_button, self.quota_button, self.channel_button,
                        self.copy_button, self.delete_button):
             button.setEnabled(has)
+        self.exchange_button.setEnabled(bool((account or {}).get("app_token")))
+
+    def exchange_record(self, uid):
+        key = "exchange_pending/" + hashlib.sha256(uid.encode("utf-8")).hexdigest()
+        self.settings.sync()
+        saved = self.settings.value(key)
+        pending = self.exchange_pending.setdefault(uid, dict(saved) if isinstance(saved, dict) else {})
+
+        def save_pending(record):
+            if record:
+                self.settings.setValue(key, dict(record))
+            else:
+                self.settings.remove(key)
+            self.settings.sync()
+            ok = self.settings.status() == QSettings.Status.NoError
+            if ok:
+                self.exchange_pending[uid] = dict(record)
+            return ok
+
+        return pending, save_pending
+
+    def open_batch_exchange(self) -> None:
+        from ilife798_gui_exchange import BatchExchangeDialog
+
+        self.apply_source_edit()
+        accounts = [{"uid": str(account.get("uid") or ""),
+                     "token": str(account.get("app_token") or "").strip(),
+                     "label": "%s（UID %s）" % (store.label_of(account), account.get("uid") or "—")}
+                    for account in self.accounts]
+        if not accounts:
+            QMessageBox.information(self, "全部账号兑换", "当前账号来源没有可预览的账号。")
+            return
+        dialog = BatchExchangeDialog(accounts, self.exchange_record, parent=self)
+        self.run_exchange_dialog(dialog)
+
+    def open_exchange(self) -> None:
+        from ilife798_gui_exchange import ExchangeDialog
+
+        account = self.current_account() or {}
+        token = str(account.get("app_token") or "").strip()
+        uid = str(account.get("uid") or "")
+        if not token or not uid:
+            return
+        pending, save_pending = self.exchange_record(uid)
+        dialog = ExchangeDialog("%s（UID %s）" % (store.label_of(account), uid),
+                                token, parent=self, pending=pending, save_pending=save_pending)
+        self.run_exchange_dialog(dialog)
+
+    def run_exchange_dialog(self, dialog) -> None:
+        dialog.exec()
+        if dialog.attempted:
+            # Cached account rows can be stale after a write, including an unconfirmed one.
+            self.info_results = []
+            self.render()
+        dialog.deleteLater()
 
     def target_path(self) -> str:
         """写操作落到第一个可写的普通数组文件；没有就用默认账号库。"""

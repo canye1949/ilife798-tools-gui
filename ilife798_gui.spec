@@ -62,6 +62,7 @@ a = Analysis(
         "ilife798_gui_workers",
         "ilife798_gui_pages",
         "ilife798_gui_dialogs",
+        "ilife798_gui_exchange",
         "ilife798_gui_main",
     ],
     hookspath=[],

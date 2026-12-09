@@ -353,6 +353,42 @@ class Client:
             } if isinstance(progress, dict) else {},
         }
 
+    def exchange_score(self, token, eid, score):
+        """Submit one App-channel exchange. Never retry a POST with an unknown outcome."""
+        if not isinstance(token, str) or not token.strip() or not isinstance(eid, str) or not eid.strip():
+            raise ValueError("缺少 App 登录态或钱包端点")
+        if type(score) is not int or score <= 0:
+            raise ValueError("兑换积分必须为正整数")
+        headers = self._score_headers(token, True)
+        request = {"ep": {"id": eid}, "score": score, "type": 1}
+        try:
+            body = self._body_json(self._call("POST", "acc/score/score-use", headers, request), token)
+        except SessionExpired:
+            return {"state": "expired", "bill_id": ""}
+        except Exception:
+            return {"state": "pending", "bill_id": ""}
+        code = body.get("code")
+        if code is not None and type(code) is int and code != CODE_OK:
+            return {"state": "rejected", "bill_id": "", "code": code}
+        data = body.get("data")
+        sn = data.get("sn") if isinstance(data, dict) else None
+        valid_id = isinstance(sn, (str, int)) and not isinstance(sn, bool)
+        bill_id = str(sn).strip() if code == CODE_OK and type(code) is int and valid_id else ""
+        if bill_id.lower() == "null":
+            bill_id = ""
+        return {"state": "pending", "bill_id": bill_id}
+
+    def exchange_bill_completed(self, token, bill_id):
+        """Verify this exact bill; an unreadable or incomplete bill is not success."""
+        if not bill_id:
+            return False
+        path = "bill/view-full?" + urllib.parse.urlencode({"id": bill_id})
+        body = self._body_json(self._call("GET", path, self._score_headers(token, True)), token)
+        data = body.get("data")
+        bill = data.get("bill") if isinstance(data, dict) else None
+        return (body.get("code") == CODE_OK and isinstance(bill, dict)
+                and str(bill.get("id")) == bill_id and str(bill.get("status")) == "3")
+
     def mission_list(self, token, is_app):
         body = self._body_json(self._call("GET", "acc/score/mission-lst", self._score_headers(token, is_app)), token)
         if body.get("code") != CODE_OK:

@@ -55,7 +55,7 @@ REQUIRED_MODULES = ("urllib.request", "urllib.parse", "json", "hashlib", "ssl", 
 SIBLING_MODULES = ("ilife798_pc", "ilife798_batch", "ilife798_store", "ilife798_quota", "ilife798_reports", "ilife798_balance", "ilife798_account_info", "ilife798_captcha",
                    "ilife798_power", "ilife798_exe",
                    "ilife798_gui", "ilife798_gui_main", "ilife798_gui_pages", "ilife798_gui_dialogs",
-                   "ilife798_gui_workers", "ilife798_gui_widgets", "ilife798_gui_theme")
+                   "ilife798_gui_workers", "ilife798_gui_widgets", "ilife798_gui_theme", "ilife798_gui_exchange")
 
 
 class Row:
