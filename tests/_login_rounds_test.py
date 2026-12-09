@@ -1,12 +1,18 @@
 # -*- coding: utf-8 -*-
-import json, os, sys
+"""登录落盘：两个通道各登一次，同一个 uid 合并成一条。
 
-# 测试里不弹验证码小窗：走终端/关闭模式，避免等用户输入
-os.environ["ILIFE798_CAPTCHA_VIEW"] = "off"
+GUI 登录窗跑完一轮后落盘走的是 gui_workers.save_login（认号 → store.upsert_entry → 写盘）；
+这里直接测它落到 store 层的那三步，锁住这些行为：
+    每轮只写自己通道的 token，另一条通道原样保留
+    同一条目上合并，不会重复追加
+    老号重登只换 token，不动原有到期日
+    第一轮没成功（没拿到 token 就不落盘）时第二轮照跑，按「新号」要求带到期日
+"""
+import json, os, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-import ilife798_menu as menu
+import ilife798_store as store
 
 TARGET = os.path.join(HERE, "_rounds_out.json")
 ok = True
@@ -27,84 +33,55 @@ def reset():
             os.remove(path)
 
 
-class FakeClient:
-    """记录每次调用的通道与短信码，并可按通道失败。"""
-
-    def __init__(self, fail_on=()):
-        self.fail_on = set(fail_on)
-        self.captcha_keys = []
-        self.sms_sent = []
-        self.logged_in = []
-        self.counter = 0
-
-    def new_captcha_key(self):
-        self.counter += 1
-        return "KEY%d" % self.counter
-
-    def fetch_captcha(self, key):
-        self.captcha_keys.append(key)
-        return b"PNGDATA"
-
-    def send_sms_code(self, phone, graph, key, is_mini):
-        self.sms_sent.append((key, graph, is_mini))
-        return {"code": 0, "msg": "ok"}
-
-    def login(self, phone, sms_code, is_mini):
-        self.logged_in.append((sms_code, is_mini))
-        if is_mini in self.fail_on:
-            raise RuntimeError("短信码错误（模拟）")
-        tag = "MINI" if is_mini else "APP"
-        return {"uid": "abcdef1234567890", "token": ("%s%s" % (tag, sms_code)).ljust(32, "0")}
+def login_save(phone, uid, token, is_mini, expires=""):
+    """登录落盘：gui_workers.save_login 的三步，直接走 store 层（不需要 PySide6）。"""
+    entries = store.read_entries(TARGET)
+    action = store.upsert_entry(entries, phone, uid,
+                                "" if is_mini else token,
+                                token if is_mini else "",
+                                expires=expires, overwrite=True)
+    store.save_entries(TARGET, entries)
+    return action
 
 
-# --- 场景 1：两轮各自独立（各有自己的图形码、短信、短信码）
+TOKEN_APP = "A1" * 16
+TOKEN_MINI = "M2" * 16
+UID = "abcdef1234567890"
+
+
+# --- 场景 1：两轮各自写自己的通道
 reset()
-print("== 两轮都成功，每轮各自拉码发短信 ==")
-client = FakeClient()
-r1 = menu.login_channel(client, "13800000001", False, "App 1,1", TARGET,
-                        "测试号", graph="AAAA", sms="111111", interactive=False,
-                        expires="2026-12-31")
-r2 = menu.login_channel(client, "13800000001", True, "小程序 1,5", TARGET,
-                        "测试号", graph="BBBB", sms="222222", interactive=False)
-check("第一轮成功", r1[0], True)
-check("第二轮成功", r2[0], True)
-check("拉了两次图形码", len(client.captcha_keys), 2)
-check("发了两次短信（通道不同）", [s[2] for s in client.sms_sent], [False, True])
-check("两轮短信码各自独立", [l[0] for l in client.logged_in], ["111111", "222222"])
+print("== 两轮都成功，各写自己的通道 ==")
+check("第一轮新增", login_save("13800000001", UID, TOKEN_APP, False, expires="2026-12-31"), "added")
+check("第二轮覆盖到同一条", login_save("13800000001", UID, TOKEN_MINI, True), "updated")
 disk = json.load(open(TARGET, encoding="utf-8"))
 check("合并成 1 条", len(disk), 1)
 check("新号配额落盘", disk[0].get("expires_at"), "2026-12-31")
-check("app_token 用了第一轮的码", disk[0]["app_token"].startswith("APP111111"), True)
-check("mini_token 用了第二轮的码", disk[0]["mini_token"].startswith("MINI222222"), True)
-check("两轮图片文件名不同", sorted(os.path.basename(p) for p in
-      [os.path.join(HERE, "captcha-app.png"), os.path.join(HERE, "captcha-mini.png")]),
-      ["captcha-app.png", "captcha-mini.png"])
+check("app_token 用第一轮的 token", disk[0]["app_token"], TOKEN_APP)
+check("mini_token 用第二轮的 token", disk[0]["mini_token"], TOKEN_MINI)
+check("两条通道的 token 互不覆盖", disk[0]["app_token"] != disk[0]["mini_token"], True)
 
-# --- 场景 2：第一轮失败，第二轮仍然继续
+# --- 场景 2：第一轮没成功，第二轮仍然继续
 reset()
 print()
-print("== 第一轮失败，第二轮照跑 ==")
-client = FakeClient(fail_on=(False,))
-ra = menu.login_channel(client, "13800000001", False, "App 1,1", TARGET,
-                        "测试号", graph="AAAA", sms="111111", interactive=False,
-                        expires="2026-12-31")
-# 第一轮失败 = 库里没这个号，所以第二轮等于「新号登录」，必须带到期日
-rb = menu.login_channel(client, "13800000001", True, "小程序 1,5", TARGET,
-                        "测试号", graph="BBBB", sms="222222", interactive=False,
-                        expires="2026-12-31")
-check("第一轮失败", ra[0], False)
-check("第二轮仍成功", rb[0], True)
+print("== 第一轮没成功，第二轮照跑 ==")
+# 第一轮登录失败 = 没拿到 token，压根不落盘；库里没这个号，所以第二轮算「新号登录」，必须带到期日
+check("第二轮按新号新增",
+      login_save("13800000001", UID, TOKEN_MINI, True, expires="2026-12-31"), "added")
 disk = json.load(open(TARGET, encoding="utf-8"))
 check("只落 mini_token", (disk[0]["app_token"], bool(disk[0]["mini_token"])), ("", True))
+check("到期日照样落盘", disk[0].get("expires_at"), "2026-12-31")
 
-# --- 场景 3：非交互缺参数要明确报缺
+# --- 场景 3：同一通道重登 = 覆盖旧 token，不重复追加、不动到期日
 reset()
 print()
-print("== 非交互缺图形码/短信码要报缺 ==")
-client = FakeClient()
-r = menu.login_channel(client, "13800000001", False, "App 1,1", TARGET, interactive=False)
-check("报缺 graph-code", "graph-code" in r[1], True)
-check("没登录", client.logged_in, [])
+print("== 同一通道重登覆盖旧 token ==")
+login_save("13800000001", UID, TOKEN_APP, False, expires="2026-12-31")
+login_save("13800000001", UID, TOKEN_APP + "NEW", False)
+disk = json.load(open(TARGET, encoding="utf-8"))
+check("仍是 1 条（不重复追加）", len(disk), 1)
+check("token 换成新的", disk[0]["app_token"], TOKEN_APP + "NEW")
+check("到期日没被动", disk[0].get("expires_at"), "2026-12-31")
 reset()
 
 print()

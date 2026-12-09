@@ -18,8 +18,8 @@ os.environ["ILIFE798_CAPTCHA_VIEW"] = "off"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-import ilife798_menu as menu
 import ilife798_quota as quota
+import ilife798_store as store
 
 ok = True
 F = os.path.join(HERE, "_quota_out.json")
@@ -144,30 +144,23 @@ with open(B, encoding="utf-8") as handle:
     check("备份内容未变", json.load(handle)["accounts"][0]["runs_left"], 5)
 
 print()
-print("== 登录时写到期日 ==")
-
-
-class FakeClient:
-    def new_captcha_key(self):
-        return "K"
-
-    def fetch_captcha(self, key):
-        return b"PNG"
-
-    def send_sms_code(self, phone, graph, key, is_mini):
-        return {"code": 0, "msg": "ok"}
-
-    def login(self, phone, sms_code, is_mini):
-        return {"uid": "abcdef1234567890", "token": "T" * 32}
-
-
+print("== 登录落盘：新号必须带到期日，且不写 runs_left ==")
+# 登录链路（GUI LoginDialog / pc.py login）最终都落到 store.upsert_entry；
+# 配额只有到期日，新号缺 expires 会抛 QuotaRequired，绝不默认「不过期」。
 reset()
-r = menu.login_channel(FakeClient(), "13800000001", False, "App 1,1", F, "到期号",
-                       graph="AAAA", sms="111111", interactive=False, expires="2026-12-31")
-check("登录成功", r[0], True)
-check("返回带到期日", "到期 2026-12-31" in r[1], True)
+entries = store.read_entries(F)
+check("新号登录新增一条",
+      store.upsert_entry(entries, "到期号", "abcdef1234567890", "T" * 32, "",
+                         expires="2026-12-31"), "added")
+store.save_entries(F, entries)
 check("落盘 expires_at", disk()[0].get("expires_at"), "2026-12-31")
 check("没有写 runs_left", "runs_left" in disk()[0], False)
+try:
+    store.upsert_entry(store.read_entries(F), "新号", "u-new", "T" * 32, "")
+    check("新号缺到期日抛 QuotaRequired", "no-raise", "QuotaRequired")
+except store.QuotaRequired:
+    check("新号缺到期日抛 QuotaRequired", "raised", "raised")
+check("抛错不留半条", [e["uid"] for e in disk()], ["abcdef1234567890"])
 
 print()
 print("== 原子写：并发读拿不到半个 JSON ==")

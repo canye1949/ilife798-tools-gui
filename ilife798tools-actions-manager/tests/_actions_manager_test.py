@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
-"""ilife798tools-actions-manager 回归测试（全离线）。
+"""ilife798tools-actions-manager 回归测试（全离线，不需要图形界面）。
 
 覆盖：
-    账号管理   store/quota 的增删改查 + CLI 子命令
+    账号管理   store/quota 的增删改查：录入 / 同 uid 合并 / 到期日 / 通道 / 删除（GUI 调的就是这些）
     Actions   镜像对数/合并、同步、上传（gh 打桩）、查积分编排（gh 打桩）
-    契约       没有任何本地跑批入口（score-send / trigger_batch / run_workflow 都不在）
+    契约       没有任何本地跑批入口（score-send / trigger_batch / run_workflow 都不在），
+               也没有命令行入口（ilife798_actions.py / menu.bat / ilife798_captcha_gui.py 已移除）
 
 gh 调用一律走 FakeGh，测试不会碰真实仓库 secret，也不会触发 Actions。
+图形界面另有 _gui_actions_manager_test.py（没装 PySide6 时它自己 SKIP，本文件照跑）。
 """
 import json
 import os
@@ -18,7 +20,6 @@ sys.path.insert(0, os.path.join(HERE, "..", "src"))
 
 import ilife798_account_info as info  # noqa: E402
 import ilife798_action as action  # noqa: E402
-import ilife798_actions as cli  # noqa: E402
 import ilife798_api as api  # noqa: E402
 import ilife798_quota as quota  # noqa: E402
 import ilife798_store as store  # noqa: E402
@@ -34,6 +35,15 @@ def check(label, got, want):
         print("FAIL %s\n  got  %r\n  want %r" % (label, got, want))
     else:
         print("ok   %s" % label)
+
+
+def raises(fn):
+    """跑一下 fn，返回抛出的异常类名（没抛就返回 NO-RAISE）。"""
+    try:
+        fn()
+    except Exception as exc:  # noqa: BLE001 - 只为了拿类名做断言
+        return type(exc).__name__
+    return "NO-RAISE"
 
 
 class FakeCompleted:
@@ -92,7 +102,7 @@ MIRROR = os.path.join(TMP, "action-accounts.json")
 os.environ["ILIFE798_ACTION_FILE"] = MIRROR
 
 print("== 路径 ==")
-check("账号库默认跟 DATA_DIR", cli.account_path(None).replace("\\", "/"), LOCAL.replace("\\", "/"))
+check("账号库默认跟 DATA_DIR", sync_client.accounts_path(None).replace("\\", "/"), LOCAL.replace("\\", "/"))
 check("镜像默认跟 ACTION_FILE", action.mirror_path(None).replace("\\", "/"), MIRROR.replace("\\", "/"))
 
 print()
@@ -105,22 +115,32 @@ saved = store.read_entries(LOCAL)
 check("落盘条数", len(saved), 1)
 check("补通道后两个 token 都在", (saved[0]["app_token"], saved[0]["mini_token"]), ("app-a", "mini-a"))
 
-check("add 子命令", cli.main(["add", "--name", "号B", "--phone", "13800000002",
-                              "--uid", "u2", "--app-token", "app-b", "--expires", "+7d"]), 0)
-check("add 子命令落到同一个库", len(store.read_entries(LOCAL)), 2)
-check("add 缺到期日被拦", cli.main(["add", "--uid", "u3", "--app-token", "x"]), 1)
-check("list 退出码", cli.main(["list"]), 0)
-check("quota 子命令", cli.main(["quota", "--key", "u2", "--expires", "2027-01-31"]), 0)
-check("quota 生效", str(store.find_entry(store.read_entries(LOCAL), "u2")["expires_at"]), "2027-01-31")
-check("channel 补 App", cli.main(["channel", "--key", "u2", "--add-app", "app-b2"]), 0)
-check("channel 补生效", store.find_entry(store.read_entries(LOCAL), "u2")["app_token"], "app-b2")
-check("channel 删小程序（本来没有也不报错）", cli.main(["channel", "--key", "u2", "--clear", "mini"]), 0)
-check("delete 子命令", cli.main(["delete", "--key", "13800000002", "--yes"]), 0)
-check("delete 后只剩一条", len(store.read_entries(LOCAL)), 1)
+check("新增缺到期日被拦", raises(lambda: store.upsert_entry(entries, "号C", "u3", "app-c", "")),
+      "QuotaRequired")
+check("显式允许才建不过期的号", store.upsert_entry(entries, "号C", "u3", "app-c", "",
+                                                 require_expiry=False), "added")
+entries.pop()   # 只是验一下开关，不留这条
+check("再加一个号", store.upsert_entry(entries, "号B", "u2", "app-b", "", expires="2027-01-31"), "added")
+store.save_entries(LOCAL, entries)
+check("两个号都落盘", len(store.read_entries(LOCAL)), 2)
+
+quota_result = store.set_quota(LOCAL, "u2", expires="2027-02-28")
+check("改配额命中", (quota_result["changed"], quota_result["uids"]), (True, ["u2"]))
+check("改配额生效", str(store.find_entry(store.read_entries(LOCAL), "u2")["expires_at"]), "2027-02-28")
+check("改配额只动一条", len(store.read_entries(LOCAL)), 2)
+channel_result = store.set_channel(LOCAL, "u2", add={"app": "app-b2"})
+check("补通道回执", channel_result["added"], [("号B", "App 1,1")])
+check("补通道生效", store.find_entry(store.read_entries(LOCAL), "u2")["app_token"], "app-b2")
+cleared = store.set_channel(LOCAL, "u2", clear=["mini"])
+check("删小程序（本来没有也不报错）", (cleared["changed"], cleared["cleared"]), (True, []))
+preview = store.delete_entries(LOCAL, "号B", dry_run=True)
+check("删除预览不写盘", (preview["removed"], len(store.read_entries(LOCAL))), (1, 2))
+check("删除", store.delete_entries(LOCAL, "号B")["removed"], 1)
+check("删除后只剩一条", len(store.read_entries(LOCAL)), 1)
 
 check("配额解析：天数", quota.parse_expiry("30")[0], True)
 check("配额文本不过期", quota.expiry_text({}), "不过期")
-check("筛选命中", len(cli._match_filter(store.read_entries(LOCAL), "u1")), 1)
+check("筛选命中", len(store.match_entries(store.read_entries(LOCAL), "u1")), 1)
 
 print()
 print("== Actions：镜像与对数 ==")
@@ -201,30 +221,19 @@ for banned in ("trigger_batch", "batch_workers_default", "max_parallel", "cmd_ba
     check("action 没有 %s" % banned, hasattr(action, banned), False)
 check("sync 没有 run_workflow", hasattr(sync_client, "run_workflow"), False)
 check("action 子命令没有 batch", "batch" in action.build_parser()._subparsers._group_actions[0].choices, False)
-check("主程序子命令没有 batch", "batch" in cli.command_choices(), False)
 check("不依赖 batch 模块", "ilife798_batch" in sys.modules, False)
 check("不依赖 pc 模块", "ilife798_pc" in sys.modules, False)
 
 print()
-print("== 自检 / 菜单 ==")
-check("selftest 退出码", cli.main(["selftest", "--quiet"]), 0)
-
-
-real_ask = cli.ask
-try:
-    cli.ask = lambda _prompt="", default="", _real=real_ask: ""   # 用户直接回车 / 管道 EOF
-    check("菜单空输入直接退出", cli.menu(), 0)
-finally:
-    cli.ask = real_ask
-
-real_ask = cli.ask
-try:
-    def _eof(_prompt="", default=""):
-        return ""            # EOF 也按「没选」处理，不能崩
-    cli.ask = _eof
-    check("菜单 EOF 也能干净退出", cli.menu(), 0)
-finally:
-    cli.ask = real_ask
+print("== 契约：命令行入口已移除，只剩图形界面 ==")
+PKG = os.path.abspath(os.path.join(HERE, ".."))
+SRC = os.path.join(PKG, "src")
+for gone in ("ilife798_actions.py", "ilife798_captcha_gui.py"):
+    check("src 里没有 %s" % gone, os.path.exists(os.path.join(SRC, gone)), False)
+check("没有 menu.bat", os.path.exists(os.path.join(PKG, "menu.bat")), False)
+check("ilife798_actions 不再可 import", raises(lambda: __import__("ilife798_actions")),
+      "ModuleNotFoundError")
+check("GUI 入口还在", os.path.exists(os.path.join(SRC, "ilife798_gui.py")), True)
 
 print()
 if ok:

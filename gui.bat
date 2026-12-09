@@ -52,6 +52,6 @@ exit /b 2
 echo [ilife798] PySide6 is missing in this Python: %PY%
 echo [ilife798] Fix: pip install -r requirements.txt
 echo [ilife798] Or use the prebuilt ilife798-exe-win64.zip - no Python needed.
-echo [ilife798] Or use the CLI instead: run.bat
+echo [ilife798] This build is GUI-only: there is no command-line menu to fall back to.
 pause
 exit /b 3

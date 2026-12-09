@@ -2,11 +2,10 @@
 """账号文件读写：读数组、按 uid 合并写入、原子落盘。
 
 单独成模块的原因和 ilife798_quota 一样：多条入口都要写账号文件，而它们不能互相 import ——
-    ilife798_menu.py   登录/录入账号
-    ilife798_pc.py     login 子命令
-    ilife798_launch.py 启动器
-menu 已经 import batch，batch 不能再 import menu；把规则放这里，三边共用一份，
-避免「菜单登录会存、命令行登录不存」这类实现漂移。
+    ilife798_gui_workers.py  图形界面里的登录 / 录入
+    ilife798_pc.py           login 子命令
+把规则放这里，几边共用一份，
+避免「图形界面登录会存、命令行登录不存」这类实现漂移。
 
 写入语义
     同 uid 存在：只补空字段；带 overwrite=True 时用新 token 覆盖旧的（重新登录就是为了换掉过期 token）

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Actions 页：本地账号库 / 本地镜像 / 线上 secret 三边对数 + 同步 + 镜像增删 + 触发查积分。
 
-和命令行里 ilife798_actions.py 的 actions 子命令是同一套实现（ilife798_action），
+底下就是 ilife798_action 那一套（镜像对数 / 合并 / 同步 / 触发 points.yml）实现，
 gh 调用全部丢进 ActionsWorker（QThread），界面不冻；日志逐行进 LogView。
 这里**没有**触发跑批：跑批功能在这个程序里已经去掉了。
 """

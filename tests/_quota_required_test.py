@@ -4,8 +4,8 @@
 锁住这些行为：
     parse_required_expiry / resolve_expiry   必须给日期，空值不再是「不过期」
     store.upsert_entry                       新增条目缺 expires 抛 QuotaRequired
-    menu add --expires                       缺了退出码 1，不写文件
-    menu login / launch do_login             新号必填、老号沿用
+    登录落盘（GUI 登录 / pc login 都走 upsert_entry）
+                                             新号必填、老号沿用、拒写时文件不动
     GUI LoginDialog                          新号留空不许提交
 """
 import json
@@ -18,7 +18,6 @@ os.environ["ILIFE798_CAPTCHA_VIEW"] = "off"
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 
-import ilife798_menu as menu
 import ilife798_quota as quota
 import ilife798_store as store
 
@@ -87,34 +86,7 @@ check("不过期号没有 expires_at", "expires_at" in entries[1], False)
 check("新账号不再写 runs_left", "runs_left" in entries[0], False)
 
 print()
-print("== menu add：--expires 必填 ==")
-reset()
-rc = menu.main(["add", "--file", TARGET, "--name", "丙", "--uid", "u3", "--app-token", "C", "--no-color"])
-check("缺 --expires 退出码 1", rc, 1)
-check("缺 --expires 不写文件", os.path.exists(TARGET), False)
-
-reset()
-rc = menu.main(["add", "--file", TARGET, "--name", "丙", "--uid", "u3",
-                "--app-token", "C", "--expires", "2026-12-31", "--no-color"])
-check("给 --expires 退出码 0", rc, 0)
-disk = on_disk()
-check("写入 1 条", len(disk), 1)
-check("expires_at=2026-12-31", disk[0].get("expires_at"), "2026-12-31")
-
-reset()
-rc = menu.main(["add", "--file", TARGET, "--name", "丁", "--uid", "u4",
-                "--app-token", "D", "--allow-unlimited", "--no-color"])
-check("--allow-unlimited 退出码 0", rc, 0)
-check("显式放行时不写 expires_at", "expires_at" in on_disk()[0], False)
-
-reset()
-rc = menu.main(["add", "--file", TARGET, "--name", "戊", "--uid", "u5",
-                "--app-token", "E", "--expires", "0", "--no-color"])
-check("--expires 0 被拒", rc, 1)
-check("被拒时不写文件", os.path.exists(TARGET), False)
-
-print()
-print("== menu login：新号必填、老号沿用 ==")
+print("== 登录落盘：新号必填、老号沿用（GUI 登录与 pc login 共用 upsert_entry）==")
 reset()
 with open(TARGET, "w", encoding="utf-8") as handle:
     json.dump([{"name": "13800000001", "phone": "13800000001", "uid": "old1",
@@ -123,37 +95,35 @@ check("phone_known 认得老号", quota.phone_known(TARGET, "13800000001"), True
 check("phone_known 不认新号", quota.phone_known(TARGET, "13900000000"), False)
 
 
-class FakeClient:
-    def new_captcha_key(self):
-        return "K"
+def login_save(phone, uid, token, is_mini, expires=""):
+    """登录落盘（gui_workers.save_login 的三步：认号 → upsert_entry → 写盘）。
 
-    def fetch_captcha(self, key):
-        return b"PNG"
+    这里直接走 store 层，不在核心用例里引入 PySide6 依赖。
+    """
+    entries = store.read_entries(TARGET)
+    action = store.upsert_entry(entries, phone, uid,
+                                "" if is_mini else token,
+                                token if is_mini else "",
+                                expires=expires, overwrite=True)
+    store.save_entries(TARGET, entries)
+    return action
 
-    def send_sms_code(self, *a):
-        return {"code": 0, "msg": "ok"}
 
-    def login(self, phone, sms_code, is_mini):
-        return {"uid": "new%d" % len(sms_code), "token": "N" * 32}
-
-
-r = menu.login_channel(FakeClient(), "13900000000", False, "App 1,1", TARGET,
-                       "新号", graph="AAAA", sms="111111", interactive=False)
-check("新号没给到期日被拒", r[0], False)
-check("拒写原因提到期日", ("到期" in r[1]) or ("expires" in r[1]), True)
+try:
+    login_save("13900000000", "new6", "N" * 32, False)
+    check("新号没给到期日被拒", "no-raise", "QuotaRequired")
+except store.QuotaRequired as exc:
+    check("新号没给到期日被拒", "raised", "raised")
+    check("拒写原因提到期日", ("到期" in str(exc)) or ("expires" in str(exc)), True)
 check("拒写时文件没变", len(on_disk()), 1)
 
-r = menu.login_channel(FakeClient(), "13900000000", False, "App 1,1", TARGET,
-                       "新号", graph="AAAA", sms="111111", interactive=False,
-                       expires="2026-12-31")
-check("新号给到期日成功", r[0], True)
+login_save("13900000000", "new6", "N" * 32, False, expires="2026-12-31")
 disk_by_uid = {item["uid"]: item for item in on_disk()}
 check("新号 expires_at=2026-12-31", disk_by_uid["new6"].get("expires_at"), "2026-12-31")
 check("老号到期日没被动", disk_by_uid["old1"].get("expires_at"), "2027-01-31")
 
-r = menu.login_channel(FakeClient(), "13800000001", False, "App 1,1", TARGET,
-                       "13800000001", graph="AAAA", sms="999999", interactive=False)
-check("老号重登不必填到期日", r[0], True)
+login_save("13800000001", "old1", "T1" * 16, False)      # 老号重登：不带到期日
+check("老号重登不必填到期日", "old1" in {i["uid"] for i in on_disk()}, True)
 check("老号到期日仍是 2027-01-31",
       {i["uid"]: i for i in on_disk()}["old1"].get("expires_at"), "2027-01-31")
 

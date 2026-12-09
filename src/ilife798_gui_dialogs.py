@@ -397,7 +397,7 @@ _DETACHED_WORKERS: list = []
 class ActionsDialog(QDialog):
     """Actions 管理：三边对数、同步上传、触发查积分。
 
-    和启动器 [7] 是同一套实现（ilife798_action），只是把 gh 调用与查积分丢进 ActionsWorker：
+    和 ilife798_action 的子命令是同一套实现，只是把 gh 调用与查积分丢进 ActionsWorker：
     界面不冻，日志逐行进 LogView，结果回填到状态标签。
     关窗时任务还没跑完会先问一句；确认后断开信号、worker 记到模块级列表等它自己结束 ——
     points.json 和镜像都是写盘的，关窗不会丢结果。

@@ -13,8 +13,7 @@
    按 uid 把本地新增/改过的号并进镜像，而不是整份覆盖。`--prune` 才会把
    本地已经删掉的号从镜像里也去掉。
 
-命令：
-    python ilife798_action.py                    # 交互菜单
+命令（都是非交互子命令；人机入口是 PySide6 图形界面 ilife798_gui.py 的「Actions」对话框）：
     python ilife798_action.py status             # 本地 / 镜像 / 线上 三边对数
     python ilife798_action.py sync [--prune]     # 本地 → 镜像 → secret（可 --dry-run）
     python ilife798_action.py add --uid X        # 把本地某个号加进镜像（不自动上传）
@@ -602,90 +601,6 @@ def cmd_points(args) -> int:
     return 0
 
 
-def menu(argv: Optional[List[str]] = None) -> int:
-    """交互菜单：三边对数 / 同步 / 单条增删 / 查积分。"""
-    def pause() -> None:
-        try:
-            input("\n回车返回菜单> ")
-        except EOFError:
-            raise KeyboardInterrupt
-
-    while True:
-        print()
-        print("=== Actions 账号快照 ===")
-        print(" [1] 三边对数（本地 / 镜像 / 线上）")
-        print(" [2] 同步本地 → 镜像 → Actions")
-        print(" [3] 把某个号加进 Actions（按 uid / 名字 / 手机号）")
-        print(" [4] 从 Actions 删掉某个号")
-        print(" [5] 触发查积分 workflow")
-        print(" [6] 看最近一次查积分结果")
-        print(" [7] 触发跑批（默认 dry-run，并发=最大）")
-        print(" [0] 退出")
-        try:
-            choice = input("选择> ").strip().lower()
-        except EOFError:
-            return 0
-        if choice in ("0", "q", ""):
-            return 0
-        if choice == "1":
-            cmd_status(argparse.Namespace(local=None, file=None, repo=None, secret=None))
-            pause()
-        elif choice == "2":
-            cmd_sync(argparse.Namespace(local=None, file=None, prune=False, no_push=False, dry_run=False))
-            pause()
-        elif choice == "3":
-            selector = input("uid / 名字 / 手机号> ").strip()
-            if selector:
-                cmd_add(argparse.Namespace(uid=selector, local=None, file=None))
-            pause()
-        elif choice == "4":
-            selector = input("要删的 uid / 名字 / 手机号> ").strip()
-            if selector:
-                cmd_remove(argparse.Namespace(uid=selector, file=None))
-            pause()
-        elif choice == "5":
-            names = input("只查指定账号（回车=全部）> ").strip()
-            cmd_points(argparse.Namespace(names=names, workers=3, repo=None, workflow=POINTS_WORKFLOW,
-                                          no_wait=False, timeout=1800, poll=10, no_fetch=False, out=""))
-            pause()
-        elif choice == "6":
-            show_last_points()
-            pause()
-        elif choice == "7":
-            live = input("真跑？直接回车 = dry-run，输入 live 真跑> ").strip().lower() == "live"
-            cmd_batch(argparse.Namespace(dry_run=not live, live=live, workers=0, names="",
-                                        max_rounds=0, repo=None, workflow=BATCH_WORKFLOW,
-                                        file=None, quiet=False))
-            pause()
-        else:
-            print("没有这个选项：%s" % choice)
-
-
-def show_last_points() -> int:
-    """看最近一次下载到本地的 points.json（按目录名 run id 排序）。"""
-    root = points_dir()
-    if not os.path.isdir(root):
-        print("还没有本地结果；先跑 [5] 触发一次查积分")
-        return 1
-    runs = sorted([name for name in os.listdir(root) if name.isdigit()], key=lambda x: int(x), reverse=True)
-    if not runs:
-        print("还没有本地结果；先跑 [5] 触发一次查积分")
-        return 1
-    path = os.path.join(root, runs[0], POINTS_FILE)
-    if not os.path.exists(path):
-        print("最近一次（run %s）没留下 %s" % (runs[0], POINTS_FILE))
-        return 1
-    try:
-        payload = json.load(open(path, encoding="utf-8"))
-    except Exception as exc:
-        print("读不了 %s：%s" % (path, exc))
-        return 1
-    for line in format_points(payload):
-        print(line)
-    print("\n来源：%s" % path)
-    return 0
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ilife798_action", description="管理 Actions 侧账号快照 + 手动查积分")
     sub = parser.add_subparsers(dest="command")
@@ -743,10 +658,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if not raw:
-        try:
-            return menu()
-        except KeyboardInterrupt:
-            return 0
+        # 交互菜单已经移除：人机入口只保留 PySide6 图形界面（ilife798_gui.py）。
+        build_parser().print_help()
+        return 2
     args = build_parser().parse_args(raw)
     handlers = {"status": cmd_status, "sync": cmd_sync, "push": cmd_push,
                 "add": cmd_add, "remove": cmd_remove, "points": cmd_points,

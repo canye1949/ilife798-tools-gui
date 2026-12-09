@@ -146,7 +146,6 @@ check("显式 color 生效", cap.choose_mode("color"), cap.MODE_COLOR)
 os.environ[cap.ENV_MODE] = "ascii"
 check("环境变量生效", cap.choose_mode(None), cap.MODE_ASCII)
 del os.environ[cap.ENV_MODE]
-check("不再有 startfile 硬打开", "startfile" in open(os.path.join(HERE, "..", "src", "ilife798_menu.py"), encoding="utf-8").read(), False)
 
 # ---------------------------------------------------------------- 13. 命令行入口
 tmp = os.path.join(HERE, "..", "build", "captcha-test.png")

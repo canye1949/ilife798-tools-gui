@@ -23,7 +23,7 @@ python samples/gui_webview.py samples/_cap_demo.png      # HTML/CSS 界面
 ```
 
 - `gui_dark_ttk.py`：深色扁平主题（`apply_theme` 集中配色）+ 卡片 + 聚焦描边输入框 + hover 按钮，
-  把 `CaptchaCard` 直接塞进现有 `ilife798_menu` 就能用。
+  把 `CaptchaCard` 直接塞进现有 PySide6 图形界面（`ilife798_gui_dialogs`）的验证码流程就能用。
 - `gui_webview.py`：整页 HTML/CSS（圆角、阴影、过渡动画、居中大字输入），
   Python 只提供 `submit / cancel / refresh` 三个 API，验证码以 data-URI 传进 WebView。
 

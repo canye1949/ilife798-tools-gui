@@ -1,6 +1,6 @@
 @echo off
 rem ilife798tools-actions-manager：双击进图形界面（账号管理 + Actions 管理，不含本地跑批）
-rem 只想要命令行菜单就双击 menu.bat；没有装 PySide6 时这个脚本会提示装依赖。
+rem 只有图形界面（没有命令行菜单）；没有装 PySide6 时这个脚本会提示装依赖。
 setlocal
 chcp 65001 >nul
 set PYTHONUTF8=1

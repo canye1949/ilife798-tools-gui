@@ -6,11 +6,11 @@ ilife798tools-actions-manager 使用说明
 启动
   双击 run.bat            → 图形界面（推荐；第一次要先装依赖，见下）
   双击 ILife798ActionsManager.exe → 免安装图形界面（release 里的 exe 包）
-  双击 menu.bat           → 命令行菜单（不需要装任何东西）
+  只有图形界面，没有命令行菜单。
 
 第一次用图形界面
   装一次依赖：pip install -r requirements.txt
-  没有 PySide6 时 run.bat 会提示装，装不上就先用 menu.bat
+  没有 PySide6 时 run.bat 会提示装（装不上就装不了，本程序只有这一个界面）
 
 界面怎么用
   左侧「账号」
@@ -29,14 +29,15 @@ ilife798tools-actions-manager 使用说明
   状态栏       左边是账号库路径，右边是当前状态
 
 账号库在哪
-  默认 C:/ilife798/accounts.json
+  默认 C:/ilife798/accounts.json（启动时会先在程序目录、上级目录、当前目录找 accounts.json）
   Actions 镜像 C:/ilife798/action-accounts.json
-  换目录：set ILIFE798_DATA_DIR=D:/ilife798
+  换账号文件：账号页「账号文件」右边「选择…」，或启动时加 --source D:/某处/accounts.json
+  镜像目录：set ILIFE798_DATA_DIR=D:/ilife798（只管镜像），也可 set ILIFE798_ACTION_FILE=... 单独指定
 
 这个程序不会做的事
   不跑任务、不签到、不发 score-send、不写报告、不关机、不触发 Actions 跑批。
   需要跑批请用原来的 ilife798-tools / 或在 Actions 页面手动 Run workflow。
 
 自检（都可以离线跑）
-  python ilife798_actions.py selftest
+  python _actions_manager_test.py            （在 tests 目录；71 项，不需要 PySide6）
   python _gui_actions_manager_test.py        （在 tests 目录；没有 PySide6 会跳过）

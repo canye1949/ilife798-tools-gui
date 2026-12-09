@@ -2,11 +2,10 @@
 """账号配额：只按日期算 —— 到期日（expires_at）+ 每天一次（last_run）。
 
 单独成模块的原因：几个方向都要用它，而它们不能互相 import ——
-    ilife798_batch.py  跑完一轮记「今天跑过了」（mark_ran），跑前过滤今天跑过的号
-    ilife798_menu.py   录入/登录时设到期日、加载时过滤（parse_expiry / prune）
-    ilife798_launch.py 启动清理、[3] 配额管理
-    ilife798_store.py  upsert_entry / set_quota 落盘
-menu 已经 import batch，所以 batch 不能再 import menu；逻辑落在这里两边都能用。
+    ilife798_batch.py     跑完一轮记「今天跑过了」（mark_ran），跑前过滤今天跑过的号
+    ilife798_gui_pages.py 账号页 / 配额页：到期日、清理、录入时的必填校验（parse_expiry / prune）
+    ilife798_store.py     upsert_entry / set_quota 落盘
+逻辑落在这里，跑批与图形界面共用一份。
 
 配额语义（v2026.11.24 起，次数制已废弃）
     新增账号            = 必须显式给到期日（YYYY-MM-DD / 「N 天」/「+Nd」）
@@ -230,7 +229,7 @@ def ask_required_expiry(prompt_fn, prompt: str = "到期日（必填：2026-12-3
     """反复问，直到拿到合法到期日；问满 tries 次仍不给就返回 (False, "", 原因)。
 
     prompt_fn 是各模块自己的 ask(prompt, default) —— 这里只管校验与重问，
-    不把 menu / launch / gui 的输入方式绑死在一起。
+    不把图形界面 / 命令行各自的输入方式绑死在一起。
     """
     note = ""
     for _ in range(max(1, int(tries))):

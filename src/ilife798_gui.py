@@ -7,8 +7,8 @@
     python ilife798_gui.py --source C:/ilife798/accounts.json
     python ilife798_gui.py --smoke shot.png      # 自检：离屏建窗、截图、退出（CI 与打包验证用）
 
-界面只是壳：登录、跑批、到账核验、账号读写全部复用 ilife798_*.py，
-命令行和 GitHub Actions 的用法一点没变。
+界面只是壳：登录、跑批、到账核验、账号读写全部复用 ilife798_*.py。
+人机入口只有这一个（终端交互菜单已移除）；GitHub Actions 与维护脚本仍用 ilife798_*.py 的非交互子命令。
 """
 
 from __future__ import annotations
@@ -137,7 +137,7 @@ def main(argv=None) -> int:
         from PySide6.QtWidgets import QApplication
     except Exception:
         _write_failure("import PySide6")
-        message = "缺少 PySide6。\n\n安装：pip install -r requirements.txt\n不装也能用命令行：run.bat"
+        message = "缺少 PySide6。\n\n安装：pip install -r requirements.txt\n（本版本只提供图形界面，没有命令行菜单可退）"
         try:
             import ctypes
             ctypes.windll.user32.MessageBoxW(0, message, "ILife798", 0x10)

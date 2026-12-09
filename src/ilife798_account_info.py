@@ -286,7 +286,7 @@ def _num(value: object) -> str:
     return str(value)
 
 
-# 给别的入口（启动器账号总览）拼表用：对外叫公开名字，别去摸下划线函数
+# 给别的入口（图形界面账号总览）拼表用：对外叫公开名字，别去摸下划线函数
 cell_text = _num
 display_width = _width
 pad_cell = _pad

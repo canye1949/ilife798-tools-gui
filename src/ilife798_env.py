@@ -52,8 +52,10 @@ FAIL = "FAIL"
 STATUS_ORDER = {OK: 0, FIXED: 1, WARN: 2, FAIL: 3}
 
 REQUIRED_MODULES = ("urllib.request", "urllib.parse", "json", "hashlib", "ssl", "threading", "concurrent.futures")
-SIBLING_MODULES = ("ilife798_pc", "ilife798_batch", "ilife798_menu", "ilife798_launch", "ilife798_store", "ilife798_quota", "ilife798_reports", "ilife798_balance", "ilife798_account_info", "ilife798_captcha",
-                                  "ilife798_captcha_gui", "ilife798_sync", "ilife798_action", "ilife798_exe")
+SIBLING_MODULES = ("ilife798_pc", "ilife798_batch", "ilife798_store", "ilife798_quota", "ilife798_reports", "ilife798_balance", "ilife798_account_info", "ilife798_captcha",
+                   "ilife798_power", "ilife798_sync", "ilife798_action", "ilife798_exe",
+                   "ilife798_gui", "ilife798_gui_main", "ilife798_gui_pages", "ilife798_gui_dialogs",
+                   "ilife798_gui_workers", "ilife798_gui_widgets", "ilife798_gui_theme")
 
 
 class Row:
@@ -183,7 +185,7 @@ def check_accounts() -> Row:
         except Exception as exc:
             return Row("accounts.json", FAIL, "建不出来：%s" % exc, "检查 C:/ilife798 的写权限")
         return Row("accounts.json", FIXED, "原来不存在，已建空模板 %s" % path,
-                   "菜单 [3] 账号管理 → [5] 录入 / [6] 登录，把号填进去")
+                   "打开图形界面（gui.bat），在账号页「录入」/「登录」把号填进去")
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
@@ -191,7 +193,7 @@ def check_accounts() -> Row:
         return Row("accounts.json", FAIL, "不是合法 JSON：%s" % exc, "修复或删掉这个文件，再跑一次本检查")
     if isinstance(data, list):
         if not data:
-            return Row("accounts.json", WARN, "0 个账号（合法但空）", "菜单 [3] → [5] 录入 / [6] 登录")
+            return Row("accounts.json", WARN, "0 个账号（合法但空）", "打开图形界面，在账号页「录入」/「登录」")
         return Row("accounts.json", OK, "%d 个账号" % len(data))
     if isinstance(data, dict):
         return Row("accounts.json", OK, "App 备份格式（对象）")

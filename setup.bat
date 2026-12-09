@@ -24,7 +24,7 @@ set "RC=%ERRORLEVEL%"
 echo.
 if "%RC%"=="2" goto blocked
 if "%RC%"=="1" goto fixed
-echo [ilife798] Environment looks fine. Next: double click run.bat
+echo [ilife798] Environment looks fine. Next: double click gui.bat
 pause
 goto :eof
 

@@ -2,9 +2,10 @@
 # -*- coding: utf-8 -*-
 """打一个 releasable 的 zip：ilife798tools-actions-manager-<tag>.zip
 
-结构（解压即用，只需 Python 3.8+）：
+结构（解压即用，只需 Python 3.8+；只有图形界面，没有命令行菜单）：
     ilife798tools-actions-manager/
-    ├── run.bat
+    ├── run.bat           双击 → 图形界面
+    ├── requirements.txt  图形界面依赖（PySide6-Essentials）
     ├── README.md
     ├── 使用说明.txt
     └── tools/            ilife798_*.py + accounts.example.json + VERSION
@@ -31,10 +32,9 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(errors="replace")
     except Exception:
         pass
-#: 打进包里的模块：账号管理 + Actions 管理，没有跑批模块
+#: 打进包里的模块：只有图形界面（账号管理 + Actions 管理），没有命令行菜单、没有跑批模块
 MODULES = (
-    # 命令行走这些（纯标准库）
-    "ilife798_actions.py",
+    # 核心库（纯标准库）：GUI 与 Actions 同步共用
     "ilife798_api.py",
     "ilife798_store.py",
     "ilife798_quota.py",
@@ -42,7 +42,6 @@ MODULES = (
     "ilife798_action.py",
     "ilife798_account_info.py",
     "ilife798_captcha.py",
-    "ilife798_captcha_gui.py",
     # 图形界面（需要 PySide6；exe 包已经把它打进去了）
     "ilife798_gui.py",
     "ilife798_gui_main.py",
@@ -77,7 +76,7 @@ def build(tag: str, out_dir: str = "") -> str:
     if os.path.isdir(staging):
         shutil.rmtree(staging)
     os.makedirs(os.path.join(staging, "tools"))
-    for name in ("run.bat", "menu.bat", "README.md", "使用说明.txt", "requirements.txt"):
+    for name in ("run.bat", "README.md", "使用说明.txt", "requirements.txt"):
         source = os.path.join(HERE, name)
         if os.path.exists(source):
             shutil.copyfile(source, os.path.join(staging, name))

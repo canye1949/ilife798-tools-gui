@@ -8,7 +8,7 @@
     python ilife798_gui.py --smoke shot.png                  # 自检：离屏建窗、截图、退出（CI 用）
 
 界面只是壳：账号读写、登录、查积分、Actions 同步全部复用 ilife798_*.py；
-命令行（run.bat / ilife798_actions.py）用法不变，两边写的是同一份账号库。
+本程序只有图形界面（run.bat / ILife798ActionsManager.exe），没有命令行菜单。
 """
 
 from __future__ import annotations
@@ -134,7 +134,7 @@ def main(argv=None) -> int:
     except Exception:
         _write_failure("import PySide6")
         message = ("缺少 PySide6。\n\n安装：pip install -r requirements.txt\n"
-                   "不装也能用命令行：run.bat")
+                   "（本版本只提供图形界面，没有命令行菜单可退）")
         try:
             import ctypes
             ctypes.windll.user32.MessageBoxW(0, message, "ilife798tools-actions-manager", 0x10)

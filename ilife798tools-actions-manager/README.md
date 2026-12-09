@@ -6,14 +6,14 @@
 本地跑批那一整套（任务执行、签到、到账核验、报告、自动关机）全部去掉。
 任务要跑就继续用原程序或在 Actions 上跑。
 
-## 两个入口
+## 入口
 
 | 入口 | 需要什么 | 说明 |
 |---|---|---|
-| `run.bat` / `ILife798ActionsManager.exe` | GUI：Python + PySide6-Essentials（exe 包不需要装任何东西） | 图形界面：账号页 + Actions 页 + 日志窗 |
-| `menu.bat` / `python ilife798_actions.py` | 纯标准库 | 命令行菜单与子命令，脚本/批处理用 |
+| `run.bat` / `ILife798ActionsManager.exe` | 图形界面：Python + PySide6-Essentials（exe 包不需要装任何东西） | 账号页 + Actions 页 + 日志窗，所有操作都在这个窗口里 |
 
-两个入口写的是同一份账号库，随便用哪个都行。
+只有图形界面：原来的命令行菜单（`menu.bat` 与同名 `.py` 子命令脚本）和 tkinter 验证码小窗都已删除。
+要在脚本里做批量的事，直接 `import` `src/` 下的库（`ilife798_store` / `ilife798_action` / `ilife798_sync`）。
 
 ## 界面
 
@@ -45,8 +45,9 @@
 
 ## 去掉了什么（本程序做不到这些）
 
-- **本地跑批**：没有 `run` 子命令、没有 `ilife798_batch.py`、没有任务列表合并与 `score-send`
-  （`Client` 里连 `execute_mission` / `sign_in` 都不存在，自检会断言这一点）。
+- **本地跑批**：没有跑批入口、没有 `ilife798_batch.py`、没有任务列表合并与 `score-send`
+  （`Client` 里连 `execute_mission` / `sign_in` 都不存在，离线回归测试会断言这一点）。
+- **命令行界面**：`menu.bat`、命令行菜单与 `selftest` 子命令、tkinter 验证码小窗全部删除，只剩 PySide6 图形界面。
 - 触发 Actions 跑批：`action.py` 的 `batch` 子命令、`sync.py` 的 `run`、GUI 的「触发跑批」按钮都已删除。
 - 配套跑批周边：报告输出、积分基线（`balance-state.json`）、跑完自动关机、GUI 跑批页与设置页。
 
@@ -54,28 +55,27 @@
 
 - Python 3.8+
 - 图形界面：`pip install -r requirements.txt`（PySide6-Essentials）
-- 命令行版：纯标准库，不需要装任何东西
 - Actions 管理需要 [GitHub CLI](https://cli.github.com/)：`gh auth login` 一次
 
-## 命令行
+## 常见操作怎么点（都在图形界面里）
 
-```bash
-python ilife798_actions.py                       # 交互菜单
-python ilife798_actions.py list                  # 账号清单
-python ilife798_actions.py info                  # 积分 + 钱包（联网只读，可 --names / --workers）
-python ilife798_actions.py add --name 号A --uid 652663612 --app-token TOKEN --expires 2026-12-31
-python ilife798_actions.py login --phone 13800000001 --both
-python ilife798_actions.py delete --key 13800000001 --yes
-python ilife798_actions.py quota --key 13800000001 --expires +30d
-python ilife798_actions.py channel --key 13800000001 --add-mini TOKEN
-python ilife798_actions.py status                # 本地 / 镜像 / 线上 三边对数
-python ilife798_actions.py sync [--prune]        # 同步并上传 secret
-python ilife798_actions.py push --dry-run        # 只看会执行什么
-python ilife798_actions.py actions-add --uid 652663612
-python ilife798_actions.py actions-remove --uid 652663612
-python ilife798_actions.py points --names 号A    # 触发 Actions 查积分并取回结果
-python ilife798_actions.py selftest              # 离线自检（不打网络、不碰 gh）
-```
+| 想做什么 | 点哪里 |
+|---|---|
+| 看账号清单 / 重读文件 | 账号页 → 「刷新清单」 |
+| 按手机号找号 | 账号页 → 「搜手机号」（只过滤下表，不改文件） |
+| 录入新账号 / 手机号登录 | 账号页 → 「登录新账号」（到期日必填） |
+| 重新登录某个号 | 账号页 → 选中 → 「登录选中账号」 |
+| 改到期日 | 账号页 → 选中 → 「改配额」 |
+| 补 / 删通道（App 1,1 / 小程序 1,5） | 账号页 → 选中 → 「改通道」 |
+| 查积分与钱包（联网只读） | 账号页 → 「联网查积分」 |
+| 删除账号 | 账号页 → 选中 → 「删除选中账号」（写前留 `.bak`） |
+| 换一份账号文件 | 账号页 → 「账号文件」右边「选择…」 |
+| 本地 / 镜像 / 线上 secret 三边对数 | Actions 页 → 「刷新状态」 |
+| 同步并上传 secret | Actions 页 → 「同步并上传」 |
+| 镜像里单独加 / 移一条 | Actions 页 → 「加进镜像」/「移出镜像」（uid / 名字 / 手机号） |
+| 触发 Actions 查积分并取回结果 | Actions 页 → 「触发查积分」（跑 `points.yml`） |
+| 看上次取回的结果 | Actions 页 → 「看最近结果」 |
+| 看输出 / 导出日志 | 左侧「日志」 |
 
 图形界面的自检（离屏建窗 + 两页截图，CI 与打包验证用）：
 
@@ -93,16 +93,16 @@ type shot.png.txt        # status=OK 才算成功
 | 查积分结果 | `C:/ilife798/action-points/<run id>/points.json` | 「触发查积分」下载的 artifact |
 | 启动错误日志 | `C:/ilife798/actions-manager-error.log` | 只有界面起不来时才写 |
 
-换目录：`ILIFE798_DATA_DIR`（账号库与镜像一起挪）、`ILIFE798_ACTION_FILE`（只换镜像）。
+换账号文件：界面里「账号文件」旁「选择…」，或启动时 `--source D:/某处/accounts.json`（启动默认先在程序目录 / 上两级 / 当前目录找 `accounts.json`）。
+`ILIFE798_DATA_DIR` 只影响 Actions 镜像目录，`ILIFE798_ACTION_FILE` 可单独指定镜像文件。
 网关 / 两把盐可用 `ILIFE798_API_GATEWAY`、`ILIFE798_SIGN_SALT`、`ILIFE798_MINI_SIGN_SALT` 覆盖；
 `gh` 可执行文件用 `ILIFE798_GH` 覆盖。
 
 ## 测试
 
 ```bash
-cd src  && python ilife798_actions.py selftest      # 签名 / 账号读写 / 配额 / 合并 / 只读约束
-cd tests && python _actions_manager_test.py         # 68 项离线回归（gh 全部打桩）
-cd tests && python _gui_actions_manager_test.py     # 图形界面：页面结构 / 表格 / 契约 / --smoke（离屏）
+cd tests && python _actions_manager_test.py         # 71 项离线回归（gh 全部打桩，不需要 Qt）
+cd tests && python _gui_actions_manager_test.py     # 图形界面：页面结构 / 表格 / 契约 / --smoke（离屏；没装 PySide6 自动 SKIP）
 ```
 
 ## 打包
@@ -118,7 +118,6 @@ python -m PyInstaller --clean --noconfirm ilife798_actions_manager.spec   # → 
 ```
 ilife798tools-actions-manager/
 ├── run.bat            双击 → 图形界面
-├── menu.bat           双击 → 命令行菜单
 ├── requirements.txt   GUI 依赖（PySide6-Essentials）
 ├── README.md
 ├── 使用说明.txt
