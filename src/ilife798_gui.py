@@ -8,7 +8,7 @@
     python ilife798_gui.py --smoke shot.png      # 自检：离屏建窗、截图、退出（CI 与打包验证用）
 
 界面只是壳：登录、跑批、到账核验、账号读写全部复用 ilife798_*.py。
-人机入口只有这一个（终端交互菜单已移除）；GitHub Actions 与维护脚本仍用 ilife798_*.py 的非交互子命令。
+人机入口只有这一个（终端交互菜单与 Actions 自动跑批/查积分管理都已移除）；维护脚本仍用 ilife798_*.py 的子命令。
 """
 
 from __future__ import annotations

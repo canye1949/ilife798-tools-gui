@@ -591,10 +591,6 @@ class AccountsPage(QWidget):
         self.dir_button = ghost_button("打开数据目录")
         self.dir_button.clicked.connect(self.open_data_dir)
         actions.addWidget(self.dir_button)
-        self.actions_button = ghost_button("Actions 管理")
-        self.actions_button.setToolTip("镜像 / 三边对数 / 同步上传 / 触发查积分（后台线程，界面不冻）")
-        self.actions_button.clicked.connect(self.open_actions)
-        actions.addWidget(self.actions_button)
         card.add_layout(actions)
 
     # ------------------------------------------------------------ 数据
@@ -898,16 +894,6 @@ class AccountsPage(QWidget):
         from PySide6.QtWidgets import QApplication
         QApplication.clipboard().setText(str(account.get("uid") or ""))
         self.sig_log.emit("已复制 uid：%s" % account.get("uid"), "info")
-
-    def open_actions(self) -> None:
-        """Actions 管理：本地/镜像/线上三边对数、同步上传、触发查积分。
-
-        对话框内部把 gh 调用丢进 ActionsWorker（QThread），界面不冻；关窗会先问一句。
-        """
-        from ilife798_gui_dialogs import ActionsDialog
-
-        dialog = ActionsDialog(parent=self)
-        dialog.exec()
 
     def delete_selected(self) -> None:
         account = self.current_account()

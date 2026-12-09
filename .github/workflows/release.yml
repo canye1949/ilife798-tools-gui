@@ -53,11 +53,6 @@ jobs:
           if ($LASTEXITCODE -eq 2) { Write-Error '环境自检有阻塞项'; exit 1 }
           python src/ilife798_env.py --offline --quiet
           if ($LASTEXITCODE -ne 0) { Write-Error '环境自检第二次仍不通过'; exit 1 }
-          # 单独程序 ilife798tools-actions-manager：离线回归（里面没有任何跑批入口）
-          Push-Location 'ilife798tools-actions-manager/tests'
-          python _actions_manager_test.py
-          if ($LASTEXITCODE -ne 0) { Write-Error 'actions-manager 回归不通过'; exit 1 }
-          Pop-Location
 
       - name: 组装启动器目录并压缩
         shell: pwsh
@@ -76,18 +71,6 @@ jobs:
           Set-Content -Path "$stage/tools/VERSION" -Value $tag -Encoding utf8
           Get-ChildItem -Recurse $stage | Select-Object -ExpandProperty FullName
           Compress-Archive -Path $stage -DestinationPath "ilife798-tools-$tag.zip" -Force
-
-      - name: 组装 ilife798tools-actions-manager 压缩包
-        shell: pwsh
-        run: |
-          $tag = '${{ steps.ver.outputs.tag }}'
-          $env:PYTHONUTF8 = '1'
-          Push-Location 'ilife798tools-actions-manager'
-          python build.py $tag
-          if ($LASTEXITCODE -ne 0) { Write-Error 'actions-manager 打包失败'; exit 1 }
-          Pop-Location
-          Move-Item 'ilife798tools-actions-manager/ilife798tools-actions-manager-*.zip' -Destination '.' -Force
-          Get-ChildItem 'ilife798tools-actions-manager-*.zip' | Select-Object Name,Length
 
       - name: 装 GUI 打包依赖
         shell: pwsh
@@ -109,31 +92,6 @@ jobs:
           if (-not (Select-String -Path "$smoke.txt" -Pattern "status=OK" -Quiet)) { Write-Error "exe 自检失败"; exit 1 }
           Compress-Archive -Path "dist/ILife798" -DestinationPath "ilife798-exe-${{ steps.ver.outputs.tag }}-win64.zip" -Force
 
-      - name: 打包 ilife798tools-actions-manager exe
-        shell: pwsh
-        run: |
-          $env:PYTHONUTF8 = '1'
-          # GUI 回归（离屏；依赖已经在这个步骤之前装好）
-          Push-Location 'ilife798tools-actions-manager/tests'
-          python _gui_actions_manager_test.py
-          if ($LASTEXITCODE -ne 0) { Write-Error 'actions-manager GUI 回归不通过'; exit 1 }
-          Pop-Location
-          Push-Location 'ilife798tools-actions-manager'
-          python -m PyInstaller --clean --noconfirm ilife798_actions_manager.spec
-          if ($LASTEXITCODE -ne 0) { Write-Error 'actions-manager exe 打包失败'; exit 1 }
-          $env:QT_QPA_PLATFORM = "offscreen"
-          $smoke = "${{ github.workspace }}/build/am-smoke.png"
-          # 窗口程序（GUI 子系统）必须 Start-Process -Wait，否则 PowerShell 不等它跑完
-          $proc = Start-Process -FilePath ".\dist\ILife798ActionsManager\ILife798ActionsManager.exe" `
-            -ArgumentList "--smoke","$smoke","--source","../samples/demo-accounts.json" `
-            -PassThru -Wait
-          Write-Host "actions-manager smoke exit=\$($proc.ExitCode)"
-          Get-Content "$smoke.txt"
-          if (-not (Select-String -Path "$smoke.txt" -Pattern "status=OK" -Quiet)) { Write-Error "actions-manager exe 自检失败"; exit 1 }
-          Compress-Archive -Path "dist/ILife798ActionsManager" -DestinationPath "../ilife798tools-actions-manager-exe-${{ steps.ver.outputs.tag }}-win64.zip" -Force
-          Pop-Location
-          Get-ChildItem 'ilife798tools-actions-manager-exe-*.zip' -ErrorAction SilentlyContinue | Select-Object Name,Length
-
       - name: 发布 Release
         shell: pwsh
         env:
@@ -141,9 +99,7 @@ jobs:
         run: |
           $tag = '${{ steps.ver.outputs.tag }}'
           $zip = "ilife798-tools-$tag.zip"
-          $body = "图形界面版工具包（GUI-only），解压即用。`n`n- gui.bat 双击进 PySide6 图形界面（跑批 / 账号管理 / 配额 / Actions）`n- setup.bat 首次环境自检`n- tools\ 程序本体，需要 pip install -r requirements.txt（PySide6）`n`n终端交互菜单已移除；账号与积分基线落在 C:/ilife798/。`n本次构建：${{ github.sha }}"
+          $body = "图形界面版工具包（GUI-only），解压即用。`n`n- gui.bat 双击进 PySide6 图形界面（跑批 / 账号管理 / 配额）`n- setup.bat 首次环境自检`n- tools\ 程序本体，需要 pip install -r requirements.txt（PySide6）`n`n终端交互菜单与 Actions 自动跑批 / 查积分管理已移除；账号与积分基线落在 C:/ilife798/。`n本次构建：${{ github.sha }}"
           $exe = "ilife798-exe-$tag-win64.zip"
-          $am = "ilife798tools-actions-manager-$tag.zip"
-          $amexe = "ilife798tools-actions-manager-exe-$tag-win64.zip"
-          gh release create $tag $zip $exe $am $amexe --title $tag --notes $body --generate-notes
+                    gh release create $tag $zip $exe --title $tag --notes $body --generate-notes
           gh release view $tag --json tagName,assets --jq '.tagName, (.assets[].name)'

@@ -30,7 +30,13 @@ import time
 import zipfile
 from typing import Dict, List, Optional
 
-import ilife798_sync as sync_client
+#: gh 的可执行文件：默认走 PATH，测试/特殊环境可用 ILIFE798_GH 换掉。
+def gh_binary() -> str:
+    return os.environ.get("ILIFE798_GH") or "gh"
+
+
+#: 默认仓库（release 资产从这里取）：可用 ILIFE798_REPO 覆盖。
+DEFAULT_REPO = os.environ.get("ILIFE798_REPO") or "canye1949/ilife798-tools"
 
 #: 本机正在用的 exe 目录（和启动脚本、README 里的路径一致）。
 DEFAULT_TARGET = "C:/ilife798/exe/ILife798"
@@ -96,7 +102,7 @@ def _call(argv: List[str], runner=None) -> Dict[str, object]:
 
 def latest_release(repo: Optional[str] = None, runner=None) -> Dict[str, object]:
     """最新 release 的 tag（gh release list -L1）。"""
-    argv = [sync_client.gh_binary(), "release", "list", "--repo", repo or sync_client.DEFAULT_REPO,
+    argv = [gh_binary(), "release", "list", "--repo", repo or DEFAULT_REPO,
             "-L", "1", "--json", "tagName", "--jq", ".[0].tagName"]
     result = _call(argv, runner)
     tag = str(result.get("stdout") or "").strip().splitlines()[0] if result.get("stdout") else ""
@@ -108,7 +114,7 @@ def latest_release(repo: Optional[str] = None, runner=None) -> Dict[str, object]
 def download_exe(tag: str, dest_dir: str, repo: Optional[str] = None, runner=None) -> Dict[str, object]:
     """下载某个 release 的 exe 压缩包到 dest_dir。"""
     os.makedirs(dest_dir, exist_ok=True)
-    argv = [sync_client.gh_binary(), "release", "download", tag, "--repo", repo or sync_client.DEFAULT_REPO,
+    argv = [gh_binary(), "release", "download", tag, "--repo", repo or DEFAULT_REPO,
             "--pattern", ASSET_PATTERN, "--dir", dest_dir, "--clobber"]
     result = _call(argv, runner)
     if not result["ok"]:
@@ -368,7 +374,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="ilife798_exe", description="更新本机 exe（取最新 release 或本地打包）并自检")
     parser.add_argument("--build", action="store_true", help="用本地源码 PyInstaller 打包（默认取最新 release）")
     parser.add_argument("--target", default="", help="目标目录（默认 %s）" % DEFAULT_TARGET)
-    parser.add_argument("--repo", default=sync_client.DEFAULT_REPO, help="owner/name")
+    parser.add_argument("--repo", default=DEFAULT_REPO, help="owner/name")
     parser.add_argument("--dry-run", action="store_true", help="只看会做什么，不动文件")
     parser.add_argument("--keep", type=int, default=BACKUP_KEEP, help="保留几份旧备份（默认 %d）" % BACKUP_KEEP)
     parser.add_argument("--quiet", action="store_true", help="不打印过程")

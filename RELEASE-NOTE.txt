@@ -4,6 +4,15 @@ ILife798 工具包（GUI 版）
 本版本移除终端交互菜单（ilife798_menu.py / ilife798_launch.py / run.bat / run-menu.bat /
 tkinter 验证码小窗 ilife798_captcha_gui.py），只保留 PySide6 图形界面作为人机入口。
 
+本版本同时移除 Actions 自动跑批 / 自动查积分的整套管理：
+  - ilife798_action.py（账号快照 / 三边对数 / 触发跑批 / 触发查积分）
+  - ilife798_sync.py（把账号库同步成仓库 secret）
+  - 图形界面里的「Actions 管理」对话框（ActionsDialog / ActionsWorker）
+  - 每日定时跑批与查积分的 workflow（.github/workflows/ilife798.yml、points.yml）
+  - 提交后自动同步 secret 的钩子（.githooks/post-commit、install-hooks.bat）
+  - 单独程序 ilife798tools-actions-manager/（整个子项目）
+现在本仓库只做本机图形界面跑批与账号管理；GitHub Actions 只保留发版（release.yml）。
+
 目录结构
 -------------------------------------
   setup.bat          第一次用先双击：环境自检 / 自动补全（建目录、账号模板、env.bat）
@@ -99,3 +108,7 @@ GUI 本轮结果表（一张表看完）
   下载新的 release 压缩包，解压覆盖 setup.bat / gui.bat / tools\ 即可；
   免安装版直接整目录替换 ILife798 文件夹。
   C:\ilife798\ 里的账号和基线不受影响。
+  从旧版本升上来时：ilife798tools-actions-manager\ 整个目录、.githooks\ 与
+  install-hooks.bat 已经不需要了，可以直接删；如果以前启用过提交钩子，
+  在仓库根目录跑一次 git config --unset core.hooksPath 关掉它。
+  账号与积分基线照旧留在 C:\ilife798\，本地跑批与账号管理一点不变。

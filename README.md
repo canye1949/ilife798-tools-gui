@@ -3,14 +3,18 @@
 > **本仓库是 ilife798-tools 的 GUI-only 分支**：人机入口只有 PySide6 图形界面（`gui.bat` / `ILife798.exe`）。
 > 终端交互菜单整套已移除 —— `ilife798_menu.py`（控制台菜单）、`ilife798_launch.py`（启动器一级/二级菜单）、
 > `run.bat` / `run-menu.bat`，以及 tkinter 验证码小窗 `ilife798_captcha_gui.py` 都不在了。
-> 仓库里剩余的 `python src/*.py <子命令>` 只服务 CI、git hook 与维护脚本，
+> **Actions 自动跑批 / 自动查积分的整套管理也一并移除**：`ilife798_action.py`、`ilife798_sync.py`、
+> GUI 的「Actions 管理」对话框（`ActionsDialog` / `ActionsWorker`）、每日定时 workflow
+> （`.github/workflows/ilife798.yml`、`points.yml`）、提交后自动同步 secret 的钩子
+> （`.githooks/post-commit`、`install-hooks.bat`）全部删除；本仓库现在只做**本机图形界面跑批与账号管理**。
+> 仓库里剩余的 `python src/*.py <子命令>` 只服务 CI、发版与维护脚本，
 > **不是**给普通用户用的人机入口（清单见文末「维护 / CI 用命令」）。
 
 ILife798 App「积分任务」链路的 PC 移植版：核心库只用 Python 标准库，跑在 Python 3.8+（CI 用 3.11）；
 图形界面另外需要 PySide6（见 `requirements.txt`）。
 不包含设备控制，只保留 **登录 → 拉任务 → 每日签到 → 逐轮执行 → 到账核验**。
 
-配套的 GitHub Actions 工作流已经把「每天定时跑一遍」「离线测试」和「每次推送自动发 release」都接好了。
+GitHub Actions 现在只用来发版：推送 main 后自动跑离线自检、打包源码 zip 与 GUI exe、开 release。
 
 第一次用先双击 `setup.bat` 做环境自检与自动补全，再双击 `gui.bat` 进图形界面
 （也可以直接用 release 里的免安装版，解压双击 `ILife798.exe`）。
@@ -34,14 +38,14 @@ ILife798 App「积分任务」链路的 PC 移植版：核心库只用 Python �
 
 深色扁平主题、侧边栏三页（跑批 / 账号 / 设置）、独立日志窗。
 **界面只是壳子**：登录、跑批、到账核验、账号读写全部复用 `ilife798_*.py`，
-所以后台行为与 Actions 侧用法跟以前完全一致 —— 变的只有「从哪里点」。
+所以后台行为跟以前完全一致 —— 变的只有「从哪里点」。
 
 ![跑批页](samples/shots/live-batch.png)
 
 | 页面 | 干什么 |
 |---|---|
 | **跑批** | 账号源 / 并发 / 串并模式 / dry-run / 轮次上限 / 跑完关机 → 开始·停止 → 结果表（本轮结果与积分增量合并）+ 四块汇总指标 |
-| **账号** | 账号文件可单独选（只管本页）+ 清单（uid·通道·手机·配额·到期）+ 联网查可用积分与钱包 + 登录 / 改配额 / 改通道 / 删除 / **Actions 管理**（三边对数 · 同步上传 · 触发跑批 · 触发查积分，后台线程不冻界面） |
+| **账号** | 账号文件可单独选（只管本页）+ 清单（uid·通道·手机·配额·到期）+ 联网查可用积分与钱包 + 登录 / 改配额 / 改通道 / 删除 |
 | **设置** | 默认账号源、报告目录与保留份数、probe 与 selftest 入口、版本与致敬 |
 
 ![账号页](samples/shots/live-accounts.png)
@@ -123,15 +127,9 @@ CI 同一条流程：推 main → 装依赖 → PyInstaller 打包 → 跑 `--sm
 | `gui.bat` / `build.bat` | 双击进图形界面 / 本地 PyInstaller 打包出 `dist/ILife798/ILife798.exe` |
 | `requirements.txt` | GUI 依赖（PySide6-Essentials） |
 | `src/ilife798_env.py` | 运行环境自检 + 自动补全（Python 版本 / 编码 / 标准库 / 目录 / 账号文件 / 网关） |
-| `src/ilife798_sync.py` | 把账号库推成仓库 secret：加完号跑一下，新号才会在 Actions 上跑（push / status / run） |
 | `setup.bat` | 双击做环境自检，能补的自动补 |
 | `src/ilife798_exe.py` / `update-exe.bat` | 更新本机 exe：取最新 release（或本地打包）→ 备份 → 部署 → `--smoke` 自检 |
-| `.github/workflows/ilife798.yml` | GitHub Actions：push/PR 跑测试，定时/手动跑任务 |
-| `.github/workflows/points.yml` | 查积分（只读）：手动触发，查每个号的可用积分 + 钱包并出表 |
-| `.github/workflows/release.yml` | 发版：每次推 main 自动打包带 GUI 启动脚本的 release |
-| `src/ilife798_action.py` | Actions 侧账号快照管理：三边对数 / 同步 / 单条增删 / 触发跑批 / 触发查积分（GUI 账号页「Actions 管理」按钮也是它） |
-| `ilife798tools-actions-manager/` | **单独程序（有 GUI）**：只保留账号管理 + Actions 管理，删掉本地跑批；`build.py` 打源码 zip，`ilife798_actions_manager.spec` 打 exe |
-| `.githooks/post-commit` + `install-hooks.bat` | 每次 commit 后自动把账号快照同步到 Actions（失败不影响提交） |
+| `.github/workflows/release.yml` | 只负责构建、打包与发版：离线自检 → 源码 zip → GUI exe（`--smoke`）→ `gh release create` |
 | `RELEASE-NOTE.txt` | 压缩包里的使用说明，发版时改名成 `使用说明.txt` |
 
 ## 验证码（GUI 里直接看）
@@ -195,7 +193,7 @@ python src/ilife798_env.py --quiet    # 只靠退出码（0 正常 / 1 已修复
 | `python` | 解释器 ≥ 3.8（唯一硬门槛，不满足退出码 2） | 不行，会给下载地址 |
 | `encoding` | 控制台编码 / `PYTHONUTF8`，决定中文会不会乱码 | 会，生成 `env.bat` |
 | `stdlib` | `urllib` / `json` / `hashlib` / `ssl` / `threading` … 是否齐全 | 不行，说明该重装 Python |
-| `modules` | 同目录 9 个 `ilife798_*.py` 在不在（压缩包解没解全） | 不行，提示重新解压 |
+| `modules` | 同目录 17 个 `ilife798_*.py` 在不在（压缩包解没解全） | 不行，提示重新解压 |
 | `data dir` / `reports` | `C:/ilife798` 与报告目录能建能写 | 会，直接建出来 |
 | `accounts.json` | 存在且是合法 JSON；空数组算合法但会提示 | 会，建一个空模板 |
 | `balance-state.json` | 积分基线完好 | 会，损坏的挪成 `.broken` 再重建 |
@@ -206,6 +204,7 @@ python src/ilife798_env.py --quiet    # 只靠退出码（0 正常 / 1 已修复
 排查「为什么这台机器跑不起来」时先看这个文件。
 
 `setup.bat` 就是包着它的一层：设好 UTF-8、找不到 `tools/` 就退回 `src/`、跑完 `pause` 不闪退。
+
 ## 本地跑（自检 / 测试）
 
 普通用户不用看这一节：日常操作全在 GUI（双击 `gui.bat`）。这里的命令是给开发与 CI 用的。
@@ -301,7 +300,6 @@ python src/ilife798_pc.py login --phone 13800000000 --no-save
 | 改配额 | 改到期日（`2026-12-31` / `30` / `+30d`），清空即不过期；保存前先预览会改什么 |
 | 改通道 | 两条通道各一个输入框 + 每行「手机号登录」「删除这条」，点「保存通道」一起落盘 |
 | 删除选中账号 | token 一起删，删前弹确认，旧文件留 `.bak` |
-| Actions 管理 | 三边对数 · 同步上传 · 触发跑批 · 触发查积分（见下文「部署到 GitHub Actions」） |
 | 复制 uid / 打开数据目录 | 顺手用的小工具 |
 | 搜手机号 | 输入任意几位就过滤表格（见下文「账号页搜手机号」） |
 
@@ -312,48 +310,19 @@ python src/ilife798_pc.py login --phone 13800000000 --no-save
 跑批入口在侧边栏「跑批」页（并发 / 串并模式 / dry-run / 轮次上限 / 跑完自动关机），点 **开始跑批** 即跑，
 停止走同一条 `StopToken` 取消路径。
 
-### 单独程序：ilife798tools-actions-manager
-
-只留「管账号」和「管 Actions」，本地跑批整套去掉；**只有图形界面**（账号页 + Actions 页 + 日志窗）。
-
-> 注意：`ilife798tools-actions-manager/` 是**独立程序**，它的 `run.bat` 与根目录的
-> `gui.bat` 互不相干（根目录的启动脚本只启动根项目）。
-
-```bash
-cd ilife798tools-actions-manager
-run.bat                                   # 图形界面（需要 pip install -r requirements.txt）
-python src/ilife798_gui.py                # 不经 bat 直接跑 GUI
-
-cd tests && python _actions_manager_test.py        # 离线回归（gh 全打桩）
-cd tests && python _gui_actions_manager_test.py    # GUI 离屏回归 + --smoke 端到端
-
-cd .. && python build.py v2026.12.01-1              # → ilife798tools-actions-manager-<tag>.zip
-python -m PyInstaller --clean --noconfirm ilife798_actions_manager.spec   # → exe
-```
-
-| 留下 | 去掉 |
-|---|---|
-| 清单 / 录入 / 手机号登录 / 删除 / 改到期日 / 补删通道 / 换账号源 | 本地跑批（`ilife798_batch.py`、签任务、`score-send`） |
-| 积分与余额明细（只读 GET：acc-score + wallet） | 触发 Actions 跑批（`action.py` 的 `batch` / `sync.py` 的 `run`） |
-| Actions 三边对数 / 同步 / 镜像增删 / 触发查积分 | 报告、积分基线、跑完自动关机、GUI 跑批页 |
-
-关键点：调 API 的那层是重新写过的只读客户端（`src/ilife798_api.py`），只有登录 + 积分 + 钱包 +
-验证码四个动作，**没有** `execute_mission` / `sign_in` / `score-send`；自检里会断言这些入口不存在，
-所以「顺手在里面跑一跑任务」这条路在代码层面就是断的。
-
 ## 本地构建与发版
 
 ```bash
-cd publish/ilife798-pc
-bash tests/run_tests.sh                                    # 23 项离线测试
+cd <仓库根目录>
+bash tests/run_tests.sh                                    # 离线测试（与 CI 同一入口）
 python -m PyInstaller --clean --noconfirm ilife798_gui.spec  # 出 dist/ILife798/ILife798.exe
 ./dist/ILife798/ILife798.exe --smoke smoke.png             # status=OK 才算打包成功
 git push origin main                                       # push 触发 release.yml 自动发版
 ```
 
-`release.yml` 每次 push 到 `main` 都会：跑 selftest（含 actions-manager 自检 + 回归）→ 打 `ilife798-tools-<tag>.zip`（`setup.bat` / `gui.bat` + 源码）→
-打 `ilife798tools-actions-manager-<tag>.zip`（单独程序源码）→ PyInstaller 打 `ilife798tools-actions-manager-exe-<tag>-win64.zip`（GUI exe，`--smoke` 自检）→
-PyInstaller 打 `ilife798-exe-<tag>-win64.zip` → `--smoke` 自检 → `gh release create`。
+`release.yml` 每次 push 到 `main` 都会：跑 `ilife798_pc.py selftest` + `ilife798_batch.py selftest`
+（不过就不发版）→ 打 `ilife798-tools-<tag>.zip`（`setup.bat` / `gui.bat` / `requirements.txt` + 源码）→
+PyInstaller 打 `ilife798-exe-<tag>-win64.zip` 并跑 `--smoke` 自检 → `gh release create` 发布这两个 zip。
 本地手动发版：
 
 ```bash
@@ -612,7 +581,7 @@ GUI 账号页选中一行 → **删除选中账号** → 弹框确认（标题�
 「点一下、跑完自己关」：跑批**全部收尾之后**（报告、积分增量、基线都写完）再安排关机。
 Windows 走 `shutdown /s /t 60 /c "…"`，倒计时默认 60 秒，反悔就 `shutdown /a`。
 
-日常用 GUI 跑批页那个勾选框就够了，下面是同一条链路的命令行等价（维护 / Actions 用）：
+日常用 GUI 跑批页那个勾选框就够了，下面是同一条链路的命令行等价（维护用）：
 
 ```bash
 # 跑完关机（默认倒计时 60 秒）
@@ -628,7 +597,7 @@ python src/ilife798_batch.py run --source C:/ilife798/accounts.json --shutdown-a
 | 入口 | 怎么开 |
 |---|---|
 | 图形界面 | 跑批页「运行设置」里的 **跑完自动关机** 勾选框（记在 QSettings，下次打开还在） |
-| 命令行 / Actions | `--shutdown-after`，配 `--shutdown-delay` 改倒计时 |
+| 命令行 | `--shutdown-after`，配 `--shutdown-delay` 改倒计时 |
 
 只在这些条件下才关：**真跑完了，而且至少跑了一个号**。下面这些一律不关（日志会写明原因）：
 
@@ -651,7 +620,9 @@ macOS 走 System Events 关机；其它平台直接报「不支持」，不猜�
 | 1 | 算出 tag：`v<日期>-<构建号>`（例如 `v2026.11.18-12`）；手动触发可以填自己的版本号 |
 | 2 | 打包前先跑 `ilife798_pc.py selftest` + `ilife798_batch.py selftest`，离线自检不过就不发版 |
 | 3 | 组装 `ilife798-tools/`：`setup.bat`、`gui.bat`、`requirements.txt`、`README.md`、`使用说明.txt`、`tools/`（全部 `src/*.py` + 示例账号 + `VERSION`） |
-| 4 | 压成 `ilife798-tools-<tag>.zip`，用 `gh release create` 发布并附上自动生成的变更列表 |
+| 4 | 压成 `ilife798-tools-<tag>.zip` |
+| 5 | PyInstaller 打 GUI exe → 跑 `--smoke` 自检（非 OK 就中止）→ 压成 `ilife798-exe-<tag>-win64.zip` |
+| 6 | `gh release create` 发布这两个 zip，并附上自动生成的变更列表 |
 
 下载 release 压缩包解压后双击 `gui.bat` 就进图形界面（需要 Python 3.8+ 和 PySide6）；
 不想装环境就直接下 `ilife798-exe-<tag>-win64.zip`，解压双击 `ILife798.exe`：
@@ -668,149 +639,36 @@ ilife798-tools/
 
 账号库和积分基线始终在 `C:/ilife798/`，升级只覆盖代码，不会动账号和基线。
 想发一个指定版本号：Actions 页面手动 Run workflow，在 `tag` 里填 `v1.0.0` 即可。
-## 部署到 GitHub Actions
-
-### 1. 建一个私有仓库并推送
-
-```bash
-cd <这个目录>
-git init -b main
-git add .
-git commit -m "ilife798 PC 积分任务脚本 + Actions"
-gh auth login                                  # 首次需要
-gh repo create ilife798-pc --private --source=. --remote=origin --push
-```
-
-已经有仓库的话：
-
-```bash
-git remote add origin git@github.com:<你>/ilife798-pc.git
-git push -u origin main
-```
-
-### 2. 配置 Secrets
-
-仓库 **Settings → Secrets and variables → Actions → New repository secret**：
-
-| Secret | 必填 | 说明 |
-|---|---|---|
-| `ILIFE798_ACCOUNTS` | ✅ | `accounts.json` 的**完整内容**（账号数组 JSON）。工作流会写到 runner 的临时文件里再跑，不落仓库 |
-| `ILIFE798_API_GATEWAY` | ❌ | 覆盖内置网关 |
-| `ILIFE798_SIGN_SALT` | ❌ | 覆盖 App 通道盐（1,1） |
-| `ILIFE798_MINI_SIGN_SALT` | ❌ | 覆盖小程序通道盐（1,5） |
-
-命令行等价：
-
-```bash
-gh secret set ILIFE798_ACCOUNTS < accounts.json    # 手工一次性
-
-# 推荐：加完号（录入 / 登录 / 改通道）后跑一条命令就同步，不用背 gh 参数
-python src/ilife798_sync.py push     # 上传当前 accounts.json → ILIFE798_ACCOUNTS
-python src/ilife798_sync.py status   # 对比本地条数/体积与线上更新时间
-python src/ilife798_sync.py run      # 上传后立刻触发一轮（默认 dry-run，--live 才真跑）
-```
-
-GUI 里走的是同一份实现（`ilife798_action.sync`）：账号页 **Actions 管理** 按钮打开对话框，
-里面有「刷新状态」「同步并上传」「触发跑批」「触发查积分」四个按钮，全部跑在后台线程，界面不冻。
-加完号、登录完、改完通道，记得去那里点一次「同步并上传」，否则 Actions 上的名单还是旧的。
-
-**Actions 读的是 secret 的静态快照**：加了号不跑 `push`，新号只在本地跑，定时任务还是老名单。
-单个 secret 上限 48 KB，号多了超限 `push` 会拦下并提示加 `--prune`（上传前去掉过期/停用的号）。
-
-### 3. 提交即同步（post-commit）
-
-每次 `git commit` 之后自动把账号快照推到 Actions，不用记得手动同步：
-
-```bash
-install-hooks.bat                    # 一次性启用（等价 git config core.hooksPath .githooks）
-```
-
-- 钩子 `.githooks/post-commit` 干的事就是 `python src/ilife798_action.py sync --quiet`；
-- **同步失败绝不影响提交**（gh 没装 / 没登录只写日志），日志在 `.git/ilife798-sync.log`；
-- 默认只同步账号，不 push 代码；想连代码一起推到远端：`set ILIFE798_HOOK_GIT_PUSH=1`；
-- 不想用时 `git config --unset core.hooksPath` 一条命令退回。
-
-### 4. Actions 侧账号管理（`src/ilife798_action.py`）
-
-GitHub secret **只写不读**——没有任何 API 能把 `ILIFE798_ACCOUNTS` 读回来，所以本程序在本地维护一份
-**镜像** `C:/ilife798/action-accounts.json`（Actions 上账号数据的本地副本），清单 / 差异 / 删号都基于它算。
-
-GUI 账号页的 **Actions 管理** 就是这套东西的图形入口（三边对数 / 同步上传 / 触发跑批 / 触发查积分），
-不需要记命令。下面是同一套实现的命令行子命令，供 CI 与脚本用（**维护用，不是普通用户入口**）：
-
-```bash
-python src/ilife798_action.py status           # 本地 / 镜像 / 线上 三边对数
-python src/ilife798_action.py sync             # 本地 → 镜像 → secret（--prune 同步删除，--dry-run 只看）
-python src/ilife798_action.py add --uid 6526…  # 把本地某个号加进 Actions（名字 / 手机号也能定位）
-python src/ilife798_action.py remove --uid …   # 从 Actions 删掉某个号
-python src/ilife798_action.py push             # 只上传镜像
-```
-
-镜像默认**保留 Actions 独有的号**（本地换源不会顺手把它们删掉），真要删用 `--prune` 或 `remove`。
-本地登录拿到 uid 后，`add --uid <uid>` 一步就进 Actions 名单，不必手工编辑 JSON。
-
-### 5. 触发
-
-- **定时**：默认每天 UTC 15:30（**北京时间 23:30 / 晚上 11 点半**）跑一次，见 `.github/workflows/ilife798.yml` 里的 `cron`。改时间就改这一行（UTC = 北京 - 8 小时）。
-- **跑完通知**：跑批结束（成功/失败都算）会在仓库里写一条「ILife798 跑批通知」issue/评论并 @canye1949，GitHub 会把这封通知邮件发到账号绑定邮箱；没有 issue 时自动新建。
-  之所以不用 SMTP：Outlook 个人账号的基础认证已被微软关闭（535 `basic authentication is disabled`），应用密码也发不出去；换 QQ/163 或 Microsoft Graph OAuth 才走直发邮件。
-- **并发**：默认取**最大** —— `workers: 0` 时按「有 token 的账号数」算，上限 32（同一出口 IP 有频控，再高只会多吃退避）。
-- **手动**：Actions → `ilife798-pc` → Run workflow，可填 `dry_run` / `workers`（留 0 = 最大） / `names` / `max_rounds`。
-- **测试**：push 或 PR 改动 `*.py`、`tests/**`、workflow 时只跑离线测试，不发任何写请求。
-
-每次运行结束会：
-
-- 在 job summary 里贴出每个账号的结果与合计得分；
-- 把 `reports/*.json` 作为 artifact 上传（保留 30 天）。
-
-### 6. 查积分（只读 workflow）
-
-`.github/workflows/points.yml`：每个号两次只读 GET（积分 + 钱包），**不发任何写请求**，可随时跑。
-
-GUI 账号页 **Actions 管理** → 「触发查积分」/「触发跑批」是这两个 workflow 的图形入口。
-命令行等价（**维护用**）：
-
-```bash
-python src/ilife798_action.py points                # 触发 + 等结果 + 本地出表
-python src/ilife798_action.py points --names 甲,乙   # 只查指定账号
-python src/ilife798_action.py points --no-wait      # 只触发，回头在 Actions 看
-
-python src/ilife798_action.py batch                 # 触发跑批（默认 dry-run，并发=最大）
-python src/ilife798_action.py batch --live          # 真跑（会发 score-send，消耗配额）
-python src/ilife798_action.py batch --workers 8 --names 甲   # 指定并发 / 账号
-```
-
-Actions 页面也能手动 Run workflow（`查积分` → Run workflow，可填 `names` / `workers`）。
-跑完 job summary 里有一张表，`points.json` 作为 artifact 上传（保留 14 天），
-本地下载到 `C:/ilife798/action-points/<run id>/points.json`，并用 `ilife798_account_info` 的排版打印。
 
 ## 维护 / CI 用命令（不是普通用户入口）
 
 普通用户只用 `gui.bat` / `ILife798.exe`，下表中这些 `python src/*.py <子命令>` 是给
-CI、git hook、发版脚本和维护者用的 —— 它们没人机交互菜单，也不在 release 说明里宣传：
+CI、发版脚本和维护者用的 —— 它们没人机交互菜单，也不在 release 说明里宣传：
 
 | 命令 | 干什么 | 谁在用 |
 |---|---|---|
 | `python src/ilife798_env.py` | 运行环境自检 + 自动补全 | `setup.bat` |
 | `python src/ilife798_pc.py selftest` / `probe` | 签名与限流离线校验 / 网关·盐·token 探测 | `tests/run_tests.sh`；设置页里那两个按钮是同一套实现 |
-| `python src/ilife798_batch.py selftest` / `run` / `accounts` | 批量离线校验 / 跑批 / 查积分与钱包 | `tests/run_tests.sh`、`.github/workflows/*.yml` |
+| `python src/ilife798_batch.py selftest` / `run` / `accounts` | 批量离线校验 / 跑批 / 查积分与钱包 | `tests/run_tests.sh`、`.github/workflows/release.yml` |
 | `python src/ilife798_pc.py login` | 无 GUI 环境下手机号登录拿 token | 维护脚本 |
-| `python src/ilife798_action.py status\|sync\|push\|add\|remove\|points\|batch` | Actions 侧账号快照与触发 | `.githooks/post-commit`；GUI「Actions 管理」同一套实现 |
-| `python src/ilife798_sync.py push\|status\|run` | 账号库 → 仓库 secret | 维护脚本 |
 | `python src/ilife798_exe.py` | 更新本机 exe（取 release → 备份 → 部署 → `--smoke`） | `update-exe.bat` |
 | `python src/ilife798_captcha.py <png> --mode ascii` | 把一张验证码图单独渲染到终端 | 排查验证码看不清时 |
 
-参数以各模块的 `--help` 为准（例如 `python src/ilife798_action.py --help`）。
-终端交互菜单（`ilife798_menu.py` / `ilife798_launch.py` / `run.bat` / `run-menu.bat`）已删除，
-上面这些子命令**不会**变成菜单回来。
+参数以各模块的 `--help` 为准（例如 `python src/ilife798_batch.py --help`）。
+
+已删除、不要再找的两个模块：`ilife798_action.py`（Actions 侧账号快照 / 三边对数 / 触发跑批与查积分）
+与 `ilife798_sync.py`（把账号库同步成仓库 secret）。终端交互菜单
+（`ilife798_menu.py` / `ilife798_launch.py` / `run.bat` / `run-menu.bat`）也一起删了，
+上面这些子命令**不会**变成菜单或 Actions 入口回来。
 
 ## 注意事项
 
-- **私有仓库的定时任务会消耗 Actions 分钟数**，时长主要取决于任务条数与 30 秒节奏（`MISSION_INTERVAL_MS`），一次完整跑批可能几十分钟；job 设了 `timeout-minutes: 120`。
-- GitHub 的 `schedule` 在高峰期可能延迟几分钟到几十分钟，且**仓库连续 60 天无提交会被自动停用**定时任务，需要在 Actions 页面点一下重新启用。
-- 账号凭证只放 Secret，**不要**把 `accounts.json` / `backup.json`（以及老版本的 `extra.json`）提交进仓库（`.gitignore` 已挡住）。
-- 脚本里内置了网关地址和签名盐（从官方 release 产物还原）。若要公开仓库，请自行决定是否接受这些值被公开，或用 Secrets 覆盖。
-- 中国大陆到网关的网络在 GitHub 托管 runner 上可能较慢或偶发失败，脚本对 `-98` 限流有退避、对查询有重试；连续失败请先本地 `python src/ilife798_pc.py probe` 验证网关连通。
+- 账号凭证只留在本机：**不要**把 `accounts.json` / `backup.json`（以及老版本的 `extra.json`）提交进仓库（`.gitignore` 已挡住）。
+- 脚本里内置了网关地址和签名盐（从官方 release 产物还原）。若要公开仓库，请自行决定是否接受这些值被公开；
+  需要换可以用参数或环境变量覆盖：`--gateway` / `--app-salt` / `--mini-salt`，或 `ILIFE798_API_GATEWAY` /
+  `ILIFE798_SIGN_SALT` / `ILIFE798_MINI_SIGN_SALT`。
+- 跑批时网络到网关可能较慢或偶发失败，脚本对 `-98` 限流有退避、对查询有重试；
+  连续失败先本地 `python src/ilife798_pc.py probe` 验证网关连通（GUI 设置页也有同一个探测按钮）。
 
 ## 免责声明
 

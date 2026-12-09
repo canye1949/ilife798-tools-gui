@@ -30,7 +30,6 @@ build-gui/
 dist/
 *.spec
 !ilife798_gui.spec
-!ilife798_actions_manager.spec
 
 # 编辑器 / 系统
 .vscode/

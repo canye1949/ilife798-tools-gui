@@ -190,7 +190,7 @@ class MainWindow(QMainWindow):
         report_button.clicked.connect(self.open_report_dir)
         box.addWidget(report_button)
 
-        version = QLabel("CLI 与 Actions 仍可独立使用")
+        version = QLabel("本地图形界面 · 无命令行菜单")
         version.setObjectName("BrandSub")
         box.addWidget(version)
         return sidebar
