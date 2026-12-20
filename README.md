@@ -1,113 +1,72 @@
 # ilife798-pc（GUI-only 分支）
 
-> **本仓库是 ilife798-tools 的 GUI-only 分支**：人机入口只有 PySide6 图形界面（`gui.bat` / `ILife798.exe`）。
-> 终端交互菜单整套已移除 —— `ilife798_menu.py`（控制台菜单）、`ilife798_launch.py`（启动器一级/二级菜单）、
-> `run.bat` / `run-menu.bat`，以及 tkinter 验证码小窗 `ilife798_captcha_gui.py` 都不在了。
-> **Actions 自动跑批 / 自动查积分的整套管理也一并移除**：`ilife798_action.py`、`ilife798_sync.py`、
-> GUI 的「Actions 管理」对话框（`ActionsDialog` / `ActionsWorker`）、每日定时 workflow
-> （`.github/workflows/ilife798.yml`、`points.yml`）、提交后自动同步 secret 的钩子
-> （`.githooks/post-commit`、`install-hooks.bat`）全部删除；本仓库现在只做**本机图形界面跑批与账号管理**。
-> 仓库里剩余的 `python src/*.py <子命令>` 只服务 CI、发版与维护脚本，
-> **不是**给普通用户用的人机入口（清单见文末「维护 / CI 用命令」）。
+> ⚠️ **本项目已停止更新与维护**
+>
+> - 最后一次更新停在 `v2026.12.20-3`（2026-12-20），之后不再有功能更新与问题修复。
+> - 不再接受 Issue / PR，也不再跟进上游 App 与接口的任何变化。
+> - 服务端协议随时可能失效，本仓库仅作**留档、参考与学习**之用，不保证仍能跑通。
+> - 有需要请自行 Fork 继续维护。
 
-ILife798 App「积分任务」链路的 PC 移植版：核心库只用 Python 标准库，跑在 Python 3.8+（CI 用 3.11）；
-图形界面另外需要 PySide6（见 `requirements.txt`）。
-不包含设备控制，只保留 **登录 → 拉任务 → 每日签到 → 逐轮执行 → 到账核验**。
+ILife798 App「积分任务」链路的 PC 移植版：PySide6 图形界面 + 纯标准库核心，
+只做 **登录 → 拉任务 → 每日签到 → 逐轮执行 → 到账核验**，不含设备控制。
+核心库只依赖 Python 标准库（3.8+），界面另需 PySide6。
 
-GitHub Actions 现在只用来发版：推送 main 后自动跑离线自检、打包源码 zip 与 GUI exe、开 release。
-
-第一次用先双击 `setup.bat` 做环境自检与自动补全，再双击 `gui.bat` 进图形界面
-（也可以直接用 release 里的免安装版，解压双击 `ILife798.exe`）。
+历史入口均已移除：终端交互菜单（`ilife798_menu.py` / `run.bat` 等）、
+tkinter 验证码小窗、以及 Actions 自动跑批与自动查积分的整套管理。
+现在仓库里只剩「本机图形界面跑批 + 账号管理」，`python src/*.py <子命令>` 仅服务 CI、发版与维护。
 
 ## 致敬
 
-本项目的一切都建立在原项目之上：
-
 **[ilife798/ilife798](https://github.com/ilife798/ilife798)** —— 慧生活 798 三方端。
 接口路径、签名算法（小程序通道 `md5(adId + bucket + token[-8:] + uid[-8:] + salt)`；
-3.1.11+ App 通道 BLAKE3 keyed）、双通道的
-`ApplicationType` 与版本号配对、任务列表结构、签到与到账核验的语义，全部来自它；
+App 3.1.11+ 通道 BLAKE3 keyed，含 `/api/v1/acc/login` 登录）、双通道版本号配对、任务列表结构、签到与到账核验的语义，全部来自它。
 这里的 Python 只是把同一套协议换了个运行时重写，**没有它就没有这份代码**。
-原项目本身也标注了它感谢 [Jursin](https://github.com/Jursin) 的工作 —— 这条链路上的贡献都值得被记住。
+原项目本身也向 [Jursin](https://github.com/Jursin) 致谢。
 
-如果你在找功能完整、带设备控制的原版客户端，请直接去用原项目；
-这份仓库只做一件事：把「登录 → 拉任务 → 签到 → 逐轮执行 → 到账核验」搬到 PC 上跑批。
+需要功能完整、带设备控制的原版客户端，请直接用原项目。
 
-> 协议与接口的著作权归原作者；本仓库仅做学习与自用层面的移植，不含任何破解或绕过授权的内容。
+> 协议与接口的著作权归原作者；本仓库仅做学习与自用层面的移植，不含破解或绕过授权的内容。
 
-## 图形界面（PySide6）：唯一的人机入口
+## 图形界面
 
-深色扁平主题、侧边栏三页（跑批 / 账号 / 设置）、独立日志窗。
-**界面只是壳子**：登录、跑批、到账核验、账号读写全部复用 `ilife798_*.py`，
-所以后台行为跟以前完全一致 —— 变的只有「从哪里点」。
-
-![跑批页](samples/shots/live-batch.png)
+深色扁平主题、侧边栏三页 + 独立日志窗：
 
 | 页面 | 干什么 |
 |---|---|
-| **跑批** | 账号源 / 并发 / 串并模式 / dry-run / 轮次上限 / 跑完关机 → 开始·停止 → 结果表（本轮结果与积分增量合并）+ 四块汇总指标 |
-| **账号** | 账号文件可单独选（只管本页）+ 清单（uid·通道·手机·配额·到期）+ 联网查可用积分与钱包 + 登录 / 改配额 / 改通道 / 删除 |
-| **设置** | 默认账号源、报告目录与保留份数、probe 与 selftest 入口、版本与致敬 |
+| **跑批** | 账号源 / 并发 / 串并模式 / dry-run / 轮次上限 / 跑完关机 → 开始·停止 → 结果表（本轮结果与积分增量合并）+ 汇总指标 |
+| **账号** | 账号文件选择 + 清单（uid·通道·手机·配额·到期）+ 联网查积分与钱包 + 登录 / 改配额 / 改通道 / 删除 |
+| **设置** | 默认账号源、报告目录与保留份数、probe 与 selftest 入口、版本信息 |
 
-![账号页](samples/shots/live-accounts.png)
+界面只是壳子，登录、跑批、到账核验、账号读写全部复用 `ilife798_*.py`，行为与原来的命令行一致。
 
 ### 装与跑
 
 ```bash
-pip install -r requirements.txt      # 只有 PySide6-Essentials，约 70 MB
+pip install -r requirements.txt      # 只有 PySide6-Essentials
 python src/ilife798_gui.py           # 自动找 C:/ilife798/accounts.json → extra.json → backup.json
-python src/ilife798_gui.py --source C:/ilife798/accounts.json
-
-# 不想敲命令：直接双击 gui.bat（缺 PySide6 会提示装依赖，或改用免安装版 exe）
 ```
 
-![设置页](samples/shots/live-settings.png)
+不想敲命令就双击 `setup.bat`（环境自检）→ `gui.bat`（进界面）；
+也可以直接用 release 里的免安装版，解压双击 `ILife798.exe`。
 
-### 打包成 exe（目标机器不需要装 Python）
-
-release 里除源码包外还有一个 `ilife798-exe-<tag>-win64.zip`：解压双击 `ILife798.exe` 就能用。
+打包成 exe：
 
 ```bash
 pip install -r requirements-dev.txt
 python -m PyInstaller --clean --noconfirm ilife798_gui.spec
-# 产物：dist/ILife798/ILife798.exe（one-folder，约 92 MB）
-
-# 打包后自证能跑：离屏建窗 + 三页截图 + 账号行数，写 <目标>.txt 与三张 png
-.\dist\ILife798\ILife798.exe --smoke build/exe-smoke.png --source samples/demo-accounts.json
+# 产物：dist/ILife798/ILife798.exe（one-folder，约 92 MB，不含 QtWebEngine 等大件）
 ```
 
-| 项 | 值 |
-|---|---|
-| 形态 | PyInstaller one-folder（比 one-file 少被杀软误报，启动也快） |
-| 体积 | 约 92 MB（已排除 QtWebEngine / QtQuick / QtQml / QtCharts / QtMultimedia / tkinter） |
-| 隔离 | `console=False` 不弹黑框；启动失败写 `C:/ilife798/gui-error.log` 并弹提示框，不会闪一下就没 |
-| 字体 | 冻结后 `PySide6/lib/fonts` 为空会画成豆腐块，入口把 `QT_QPA_FONTDIR` 指回 `C:/Windows/Fonts` |
-| 数据 | 账号与基线仍在 `C:/ilife798/`，exe 目录只放程序，升级替换整个文件夹即可 |
+### 账号文件
 
-CI 同一条流程：推 main → 装依赖 → PyInstaller 打包 → 跑 `--smoke` 自检（非 OK 就中止发版）→ 两个 zip 一起传 release。
+```json
+[{"name": "账号A", "uid": "652663612", "app_token": "…", "mini_token": "…", "expires_at": "2026-12-31"}]
+```
 
-### 设计要点（想改皮肤看这里）
-
-| 文件 | 职责 |
-|---|---|
-| `src/ilife798_gui_theme.py` | 调色板 + QSS 模板 + 字体挑选（`string.Template` 的 `$bg` 占位，改色只动 `PALETTE`） |
-| `src/ilife798_gui_widgets.py` | 卡片、指标块、日志面板、表格工厂 |
-| `src/ilife798_gui_workers.py` | 全部 `QThread`：跑批、查积分、拉验证码、发短信、登录、跑 CLI 子命令 |
-| `src/ilife798_gui_pages.py` | 跑批 / 账号 / 设置三页 |
-| `src/ilife798_gui_dialogs.py` | 登录（图形码 + 短信码）与改配额 |
-| `src/ilife798_gui_main.py` | 主窗：侧边栏 + 页面栈 + 日志分栏 + 状态栏 |
-
-几条刻意的约定：
-
-- **线程不碰控件**：业务函数只 emit 信号，界面在主线程更新；跑批的停止走 `StopToken`，和 CLI 同一条取消路径。
-- **表格用 `QTableWidget` 够用**：账号几十到几百行、结果每轮一行，没必要上 Model/View；刷新整表时先 `setUpdatesEnabled(False)`。
-- **日志是唯一的输出口**：`print` 的 CLI 输出被 `ScriptWorker` 逐行接管，颜色按 `ok / warn / err` 分。
-- **配额列直接读原始 JSON**：`load_accounts()` 只保留 uid/token，`expires_at` / `last_run` 会被丢掉，所以页面另外读一份原始条目按 uid 合并。
-
-### 已知取舍
-
-- 登录窗一次处理一个通道；「两个都要」就登录两次（App 1,1 与 小程序 1,5 各一条短信）。
-- 主题只有深色一套：亮色要另配一套 `PALETTE` 并给 `apply_theme` 加参数。
+- 两条通道各一个 token：`app_token`（App 1,1）与 `mini_token`（小程序 1,5），跑批「有哪个用哪个」。
+- `expires_at` 只是到期日记账：过期后清单整行标红、不会自动删号；`last_run` 记录最后跑批日期。
+- 配额只按日期算，一天一次，并按当天积分增量目标（小程序 100 / App 200 / 双通道 300）判断是否重复执行。
+- 账号与积分基线始终在 `C:/ilife798/`，升级只覆盖代码，不动数据。
 
 ## 目录
 
@@ -115,590 +74,31 @@ CI 同一条流程：推 main → 装依赖 → PyInstaller 打包 → 跑 `--sm
 |---|---|
 | `src/ilife798_pc.py` | 主程序：签名协议、登录、任务合并、签到、跑任务、到账核验 |
 | `src/ilife798_batch.py` | 多账号批量：账号级并发 / 串行、停止、限额、报告 |
-| `src/ilife798_quota.py` | 账号配额：只有到期日 `expires_at` + 每天一次 `last_run`（老次数配额用 `migrate_runs_to_expiry` 折算，已无命令行入口） |
-| `src/ilife798_store.py` | 账号文件读写：按 uid 合并 / 覆盖 token、原子落盘、写前留 `.bak` |
-| `src/ilife798_reports.py` | 报告落盘与保留份数 |
-| `src/ilife798_balance.py` | 积分基线：跑批结束自动对比上次 `totalScore` 算增量（UP / SAME / DOWN / NEW / ERROR） |
-| `src/ilife798_power.py` | 跑完自动关机：按平台造关机命令、执行、dry-run 预览（GUI 跑批页与批量子命令共用） |
-| `src/accounts.example.json` | 账号配置模板 |
-| `tests/` | 离线测试：单元、mock 端到端、多账号并发、配额、登录轮次、积分增量、跑完关机 |
-| `src/ilife798_captcha.py` | 验证码 PNG 解码 + 终端字符渲染（纯标准库；`ilife798_pc.py login` 在无 GUI 场景仍用它） |
 | `src/ilife798_gui.py` | 图形界面入口（PySide6） |
-| `src/ilife798_gui_theme.py` / `_widgets` / `_workers` / `_pages` / `_dialogs` / `_main` | 界面主题、零件、后台线程、三页、对话框、主窗 |
-| `gui.bat` / `build.bat` | 双击进图形界面 / 本地 PyInstaller 打包出 `dist/ILife798/ILife798.exe` |
-| `requirements.txt` | GUI 依赖（PySide6-Essentials） |
-| `src/ilife798_env.py` | 运行环境自检 + 自动补全（Python 版本 / 编码 / 标准库 / 目录 / 账号文件 / 网关） |
-| `setup.bat` | 双击做环境自检，能补的自动补 |
-| `src/ilife798_exe.py` / `update-exe.bat` | 更新本机 exe：取最新 release（或本地打包）→ 备份 → 部署 → `--smoke` 自检 |
-| `.github/workflows/release.yml` | 只负责构建、打包与发版：离线自检 → 源码 zip → GUI exe（`--smoke`）→ `gh release create` |
-| `RELEASE-NOTE.txt` | 压缩包里的使用说明，发版时改名成 `使用说明.txt` |
+| `src/ilife798_gui_theme.py` / `_widgets` / `_workers` / `_pages` / `_dialogs` / `_main` | 主题、零件、后台线程、三页、对话框、主窗 |
+| `src/ilife798_quota.py` / `_store` / `_reports` / `_balance` / `_power` | 配额、账号读写、报告、积分基线、跑完关机 |
+| `src/ilife798_captcha.py` | 验证码 PNG 解码与终端字符渲染（纯标准库） |
+| `src/ilife798_env.py` | 运行环境自检 + 自动补全；`setup.bat` 包着它 |
+| `tests/` | 离线测试：单元、mock 端到端、并发、配额、登录轮次、积分增量、关机 |
+| `.github/workflows/release.yml` | 只负责构建与发版：离线自检 → 源码 zip → GUI exe（`--smoke`）→ release |
 
-## 验证码（GUI 里直接看）
-
-登录要输图形验证码。现在唯一的人机入口是 GUI：账号页点「登录选中账号」或「登录新账号」，
-登录对话框里直接画出验证码图片，旁边是「换一张」和「发送短信」，短信码在同一个对话框里输，
-填完点「登录并写入账号库」。
-
-tkinter 那个独立小窗（`ilife798_captcha_gui.py`：验证码放大 3 倍 + 输入框 + `换一张`，
-以及 `ask_text` 短信框）已随终端交互菜单一起删除，不要再找它。
-没有 GUI 的场景（CI / 脚本 / 维护）走下面的终端渲染。
-
-### 终端字符画（`ilife798_pc.py login`）
-
-```
-图形验证码：C:/ilife798/captcha-app.png（994 字节，captcha-key=dkjRYyg7YA）
-图形验证码（26 行，直接看下面这块）
-           #######                                      #############           ######
-        ###########                                    ###############          ##############
-       ############                                   #################         ##############
-             ######                                                ######    ##########    ##
-App 1,1 看图输入图形码> 
-```
-
-实现：`src/ilife798_captcha.py` 用纯标准库（`zlib` + `struct`）解 PNG，3×3 均值模糊后用
-**Otsu 自动阈值**二值化，1 像素 1 字符画成 `#`/空格 —— 干扰线糊掉、笔画留下，120×40 的图正好 120 列。
-
-| 模式 | 效果 | 什么时候用 |
-|---|---|---|
-| `sharp` | 3×3 模糊 + Otsu 二值化的 `#` 字符画，笔画最清楚，任何终端都能显示 | 终端窄、只想看笔画 |
-| `color` | ANSI 真彩色半方块（`▀` 前景=上半像素、背景=下半像素），保留原图颜色 | 自动判断的默认（tty 且支持 ANSI） |
-| `ascii` | 灰度字符 `.:-=+*#%@` | 极简终端 / 输出重定向到文件 |
-| `file` | 系统图片查看器打开 | 真需要放大看 |
-| `off` | 只在终端报一句图片路径 | 脚本里跑 |
-
-切换方式（命令行 > 环境变量 > 自动判断）：
+维护 / CI 用命令（不是普通用户入口）：
 
 ```bash
-set ILIFE798_CAPTCHA_VIEW=color      # 想换回彩色块
-set ILIFE798_CAPTCHA_VIEW=file       # 想用图片查看器
-set ILIFE798_CAPTCHA_WIDTH=100       # 限制宽度（终端窄了会自动缩，这个强制）
-
-python src/ilife798_captcha.py captcha-app.png --mode ascii   # 单独看一张图
+python src/ilife798_pc.py selftest          # 签名与限流离线校验
+python src/ilife798_batch.py selftest       # 批量逻辑离线校验
+bash tests/run_tests.sh                     # 与 CI 同一入口（自行设 PYTHONPATH=src）
+python src/ilife798_batch.py accounts --source accounts.json   # 查积分与钱包
 ```
-
-终端画不出来（不是 PNG、交错格式、图太平没对比度）会退回文字提示并给出图片路径，不影响登录流程；
-图片本身照旧落盘（`captcha-app.png` / `captcha-mini.png`），方便事后核对。
-
-## 环境自检 / 自动补全
-
-第一次用（或者换了台机器）先跑 `setup.bat`：它会把能自动修的都修掉，修不了的写成待办告诉你。
-
-```bash
-python src/ilife798_env.py            # 检查 + 自动补全（默认联网探一下网关）
-python src/ilife798_env.py --offline  # 不探网关，纯本地检查
-python src/ilife798_env.py --quiet    # 只靠退出码（0 正常 / 1 已修复 / 2 有阻塞）
-```
-
-| 检查项 | 查什么 | 能自动补吗 |
-|---|---|---|
-| `python` | 解释器 ≥ 3.8（唯一硬门槛，不满足退出码 2） | 不行，会给下载地址 |
-| `encoding` | 控制台编码 / `PYTHONUTF8`，决定中文会不会乱码 | 会，生成 `env.bat` |
-| `stdlib` | `urllib` / `json` / `hashlib` / `ssl` / `threading` … 是否齐全 | 不行，说明该重装 Python |
-| `modules` | 同目录 17 个 `ilife798_*.py` 在不在（压缩包解没解全） | 不行，提示重新解压 |
-| `data dir` / `reports` | `C:/ilife798` 与报告目录能建能写 | 会，直接建出来 |
-| `accounts.json` | 存在且是合法 JSON；空数组算合法但会提示 | 会，建一个空模板 |
-| `balance-state.json` | 积分基线完好 | 会，损坏的挪成 `.broken` 再重建 |
-| `env.bat` | UTF-8 三件套启动脚本 | 会，每次覆盖写 |
-| `network` | 网关 `i.ilife798.com:443` TLS 握手 | 不需要修，连不上只算提示 |
-
-检查结果同时落到 `C:/ilife798/env-report.json`（含 Python 版本、可执行路径、逐项明细），
-排查「为什么这台机器跑不起来」时先看这个文件。
-
-`setup.bat` 就是包着它的一层：设好 UTF-8、找不到 `tools/` 就退回 `src/`、跑完 `pause` 不闪退。
-
-## 本地跑（自检 / 测试）
-
-普通用户不用看这一节：日常操作全在 GUI（双击 `gui.bat`）。这里的命令是给开发与 CI 用的。
-
-```bash
-python src/ilife798_pc.py selftest     # 签名/限流离线校验
-python src/ilife798_batch.py selftest  # 批量逻辑离线校验
-
-python src/ilife798_batch.py run --source accounts.json --workers 3 --dry-run
-bash tests/run_tests.sh                # 与 CI 完全一致的测试入口（自己设 PYTHONPATH=src）
-```
-
-`accounts.json` 形如：
-
-```json
-[
-  {"name": "账号A", "uid": "652663612", "app_token": "…", "mini_token": "…", "expires_at": "2026-12-31"},
-  {"name": "账号B", "uid": "652663613", "app_token": "", "mini_token": "…", "expires_at": "2026-11-26", "last_run": "2026-11-24"}
-]
-```
-
-`expires_at` 是到期日记账：过了这天账号在账号页清单里整行标红（`已过期 N 天`），
-但**不会自动删除** —— 要清掉就在账号页「删除选中账号」（凭证一起删，写前留 `.bak`）；
-`last_run` 记录「最后一次跑批是哪天」，同一账号**每天最多跑一次**，第二天自动恢复。
-
-**配额规则（2026-11-24 起：只按日期算，次数制已废弃）**
-
-| 场景 | 行为 |
-|---|---|
-| 配额维度 | 只有到期日 `expires_at`；`runs_left` 字段不再写入，读到时迁移 |
-| 跑批频率 | 一天一次 + 每日增量目标：`last_run == 今天` 且今日增量达标才跳过；跑过但没达标的账号会被重新执行（dry-run 不写 `last_run`、不记账） |
-| 录入 / 登录**新账号** | 必须给到期日（`2026-12-31` / `30`=30 天 / `+30d`）；不给就拒写 |
-| 老账号重登 / 补另一通道 | 沿用文件里原有的 `expires_at`，不用重填，也不会被抹掉 |
-| 确实要建一条不过期的号 | GUI：给老号留空即沿用原到期日，清空即不过期；命令行 `login --allow-unlimited` 是维护路径 |
-| 存量 `runs_left` 老数据 | 字段已废弃：折算逻辑留在 `ilife798_quota.migrate_runs_to_expiry`（N 次 = 今天起 N 天，折完删字段；`runs_left <= 0` 的号直接删），不再有独立命令 |
-
-**把次数配额折算成到期日**
-
-次数制已经废弃，GUI 里没有「折算」按钮，也没有 `migrate-runs` 命令了。
-老文件需要折算时由维护者在 Python 里调用 `ilife798_quota.migrate_runs_to_expiry`（写前留 `.bak`），
-或者直接在账号页「改配额」里手填到期日。
-
-折算规则：`runs_left = N` ⇒ 到期日 = 今天 + (N-1)，即「今天起还能跑 N 天」；
-原本已有更晚的 `expires_at` 时保留更晚的那个。
-
-## 手机号登录（自动保存 token）
-
-GUI：账号页点 **登录选中账号**（给表里选中的号登录 / 换 token）或 **登录新账号**（先填手机号再登录）。
-对话框里依次给图形码 + 短信码，点「登录并写入账号库」。新号必须填到期日
-（`2026-12-31` / `30` / `+30d` 都认），老号留空即沿用原到期日。
-
-同一条链路在 CI / 脚本里也能跑（**维护用，不是普通用户入口**）：
-
-```bash
-# App 通道 1,1
-python src/ilife798_pc.py login --phone 13800000000
-
-# 小程序通道 1,5
-python src/ilife798_pc.py login --phone 13800000000 --mini
-
-# 新号必须给到期日（不给会被拒，退出码 1）；30 = 30 天
-python src/ilife798_pc.py login --phone 13800000000 --expires 30
-
-# 显式建一条不过期的号
-python src/ilife798_pc.py login --phone 13800000000 --allow-unlimited
-
-# 只打印、不写文件
-python src/ilife798_pc.py login --phone 13800000000 --no-save
-```
-
-第一次不带 `--sms-code` 会先把图形验证码存成 `captcha.png` 并打印 `captcha-key`，看图后带上
-`--captcha-key`/`--graph-code`/`--sms-code` 再跑一次。
-
-**登录成功后 token 会直接写进账号库**（默认 `C:/ilife798/accounts.json`，可用 `--file` 改）：
-
-- 新 uid 追加一条；同 uid 用新 token **覆盖旧的**（重新登录通常就是因为旧 token 过期了），
-  日志里会显示「覆盖旧 token」，另一通道的 token 保持不变；
-- 写文件前把旧文件复制成 `.bak`，写入用 `.tmp` + `os.replace`，中途被杀不会留下半个 JSON；
-- 账号文件不是合法 JSON 时报错退出（退出码 1）并保留原文件，不会静默丢掉 token；
-- GUI 的登录对话框和这条命令走同一套写入规则（`ilife798_store.py`），两边行为一致；
-  GUI 登录完会回读文件确认 token 真的落盘，并自动刷新账号页清单。
-
-### 账号页能做什么（原来菜单里的操作都在这里）
-
-**所有跟账号有关的操作都在「账号」页**，全部作用于该页表头上方那行「账号文件」指向的 `accounts.json`：
-
-| 按钮 / 控件 | 说明 |
-|---|---|
-| 刷新清单 | 不联网，只列 uid / 通道 / 手机 / 配额 / 到期，秒开 |
-| 联网查积分 | 联网查**可用积分**和**钱包合计**（每号两个只读 GET，后台线程不冻界面） |
-| 积分兑换 | 选中已登录 App 通道的账号，选择目标钱包后，可兑 100 积分、输入整数元金额，或自动计算全部可兑积分；确认后按总额提交一次，不会自动重试。 |
-| 全部账号兑换 | 预览当前账号来源中的全部账号（不受搜索筛选影响），按每个账号的当前钱包和可用积分计算。确认后串行提交；遇到待核验结果就停止，已完成的交易不会撤销。 |
-| 登录选中账号 | 给表里选中的号登录 / 换 token，**自动写进账号文件**（同 uid 覆盖旧值）；老号留空即沿用原到期日 |
-| 登录新账号 | 先填手机号再登录，**必须给到期日**（不给会被拒） |
-| 改配额 | 改到期日（`2026-12-31` / `30` / `+30d`），清空即不过期；保存前先预览会改什么 |
-| 改通道 | 两条通道各一个输入框 + 每行「手机号登录」「删除这条」，点「保存通道」一起落盘 |
-| 删除选中账号 | token 一起删，删前弹确认，旧文件留 `.bak` |
-| 复制 uid / 打开数据目录 | 顺手用的小工具 |
-| 搜手机号 | 输入任意几位就过滤表格（见下文「账号页搜手机号」） |
-
-整数元按 1000 积分／元计算；「兑换全部可兑积分」按 100 积分向下取整（如 3478 积分兑 3400，剩 78）。档位及金额仅供参考，由服务端决定是否接受。首次试用前，在官方 App 确认该钱包支持兑换。若官方页面也提供 100 积分档，可以用这一档测试。界面金额仅供参考，并非现金或退款承诺。若显示「结果待确认」，优先用账单号核验；没拿到账单号时，先在官方 App 核对上一笔的最终结果，再解除本机待核验状态。
-
-登录 / 改配额 / 改通道 / 删除都直接写账号库 `accounts.json`，它本身就是跑批页的账号源，所以改完不用再改配置。
-`detect_source()` 还会把老版本的 `extra.json` 当历史数据并入，升级前登录的号不会丢。
-
-查询失败不影响看号：那一行备注列写原因，整批都失败就退化成纯清单。
-跑批入口在侧边栏「跑批」页（并发 / 串并模式 / dry-run / 轮次上限 / 跑完自动关机），点 **开始跑批** 即跑，
-停止走同一条 `StopToken` 取消路径。
-
-## 本地构建与发版
-
-```bash
-cd <仓库根目录>
-bash tests/run_tests.sh                                    # 离线测试（与 CI 同一入口）
-python -m PyInstaller --clean --noconfirm ilife798_gui.spec  # 出 dist/ILife798/ILife798.exe
-./dist/ILife798/ILife798.exe --smoke smoke.png             # status=OK 才算打包成功
-git push origin main                                       # push 触发 release.yml 自动发版
-```
-
-`release.yml` 每次 push 到 `main` 都会：跑 `ilife798_pc.py selftest` + `ilife798_batch.py selftest`
-（不过就不发版）→ 打 `ilife798-tools-<tag>.zip`（`setup.bat` / `gui.bat` / `requirements.txt` + 源码）→
-PyInstaller 打 `ilife798-exe-<tag>-win64.zip` 并跑 `--smoke` 自检 → `gh release create` 发布这两个 zip。
-本地手动发版：
-
-```bash
-gh release create v2026.11.24-20 ilife798-tools-*.zip ilife798-exe-*-win64.zip \
-  --title v2026.11.24-20 --notes "改动摘要"
-```
-
-### 更新本机在用的 exe
-
-CI 打好的 exe 只挂到 release，**本机 `C:/ilife798/exe/ILife798` 不会自动更新**（以前靠手工解压覆盖，容易忘）。一条命令：
-
-```bash
-update-exe.bat             # 取最新 release → 备份旧目录 → 部署 → --smoke 自检
-update-exe.bat --build     # 不想等 release，用当前源码 PyInstaller 打包再部署
-update-exe.bat --dry-run   # 只看会做什么，不动文件
-```
-
-- 旧目录改名成 `ILife798.bak-<时间戳>` 保留，默认只留 3 份（`--keep` 调）；
-- 自检不是 `status=OK` 会报错并保留备份；要回滚就把备份目录改回 `ILife798`；
-- 临时解压目录跑完自动删，不会在 `%TEMP%` 里攒 42 MB 的包。
-
-> 建议节奏：每次 `git push` 等 release 跑完，顺手跑一次 `update-exe.bat`，本机 exe 就和线上 tag 保持一致。
-
-## 界面布局（2026-11-23 起）
-
-| 变化 | 以前 | 现在 |
-|---|---|---|
-| 日志 | 底部常驻一块，吃掉约 200px | **独立窗口**，侧边栏「日志」按钮呼出/收起，带未读计数与置顶 |
-| 跑批结果 | 「本轮结果」+「积分增量」两张表各占一半 | **合并成一张表**：账号 / 通道 / 状态 / 获得 / 累计 / 上次 / 增量 / 说明 |
-| 表格高度 | 与配置卡、两张表互相挤 | 配置卡固定高度，表格吃掉剩余全部高度 |
-
-- 日志窗关掉只是隐藏，内容不丢；位置和大小用 `QSettings` 记住（`log_geometry`）。
-- 未读数只统计「窗没打开时」新增的行，打开即清零。
-- 增量列在跑批过程中显示 `-`，结束后按 uid 回填「上次 / 增量」两列，行序不变。
-- 导出日志仍在日志窗标题栏（写进报告目录的 `gui-log.txt`）。
-
-## 配额（2026-11-24 起：只按日期，一天一次）
-
-配额只有一个维度：**到期日**。次数（`runs_left`）已经删掉，从代码到界面都不再出现。
-
-| 字段 | 含义 | 谁写 |
-|---|---|---|
-| `expires_at` | 到期日 `YYYY-MM-DD`；空/缺省 = 不过期。过期后清单整行标红，但不会自动删号 | 登录、录入、改配额（GUI） |
-| `last_run` | 最后一次真正跑批的日期 `YYYY-MM-DD`；等于今天且增量达标时本轮跳过 | 跑批结束（dry-run 不写） |
-
-**每日积分增量目标（2026-12-20 起）**
-
-“一天一次”不再只看 `last_run`，还看**今天实际拿到多少积分**：
-
-| 通道 | 每日目标 | 达标线（“左右”按 90% 算） |
-|---|---|---|
-| 只有小程序 token | 100 | 90 |
-| 只有 App token | 200 | 180 |
-| App + 小程序都有 | 300（按总增量算） | 270 |
-
-| 今天状态 | 跑批入口的行为 |
-|---|---|
-| 没跑过（`last_run` ≠ 今天） | 正常跑 |
-| 跑过且达标（今日增量 ≥ 达标线） | 跳过 |
-| 跑过但未达标 / 账本没有记录 | **重新执行**，结果累加到今日账本 |
-
-- 账本：`C:/ilife798/daily-gain.json`（env `ILIFE798_DAILY_GAIN` 可改路径），只保留最近 7 天；
-  结构 `{"days":{"YYYY-MM-DD":{"<uid>":{"label":"","app":0,"mini":0,"total":0}}}}`。
-- 目标与容差可用环境变量覆盖：`ILIFE798_TARGET_MINI` / `ILIFE798_TARGET_APP` /
-  `ILIFE798_TARGET_BOTH` / `ILIFE798_TARGET_TOLERANCE`（0–1）。
-- 账号页「今日」列显示 `可跑` / `已达标 X/Y` / `未达标 X/Y`。
-- 判定点在跑批入口（GUI「开始跑批」与批量子命令 `ilife798_batch.py run`）；跑批期间每轮结果
-  累加进账本，未达标的号下一次点「开始跑批」会重新放回本轮。第二天 `last_run` 与账本都换天，自动恢复。
-- 签名适配：App 通道 3.1.11+ 改为 **BLAKE3 keyed**（key = K8(8B) ‖ a(tv)(8B) ‖ b(token)(8B) ‖ c(path)(8B)，
-  输出 16 字节 hex），版本号/UA 升到 `3.1.12`；`/api/v1/acc/login` 登录同样走这套
-  （`c(path)` 取 `acclogin`，`b(token)` 位置传手机号，`data` 为排序后的 `authCode=...&un=...`），
-  仅小程序登录仍为 `md5(...)`。
-  `src/ilife798_pc.py` 内置纯 Python BLAKE3，不依赖 `blake3` 包。
-
-**折算老数据**
-
-次数制已废弃，没有 `migrate-runs` 命令，GUI 里也没有折算按钮：折算逻辑留在库函数
-`ilife798_quota.migrate_runs_to_expiry` 里，需要处理老文件时由维护者在 Python 里调用（写前留 `.bak`）。
-
-| 老数据 | 折算 |
-|---|---|
-| `runs_left = 21` | 到期日 = 今天 + 20 天（今天算第 1 天，共 21 天） |
-| `runs_left = 0`（老语义「已用完」） | 直接删掉该账号 |
-| 同时有 `runs_left` 与 `expires_at` | 取更晚的那个日期 |
-| 只有 `expires_at` | 原样保留 |
-
-清单里「到期」列显示剩余天数（`<= 3 天` 标橙、已过期整行标红），「今天」列显示 `已跑` / `可跑`。
-以前启动器启动时会顺手清理到期账号，那个启动器已经删除，所以现在过期号不会自动消失，
-要清就在账号页「删除选中账号」。
-
-## 查询与跑批共用一份账号文件（2026-11-28 起）
-
-「查账号」和「跑批」读的是同一份 `accounts.json`，不需要、也不该配两份：
-
-| 入口 | 账号源 | 会不会写这个文件 |
-|---|---|---|
-| GUI | 全窗口一个 `source`（`--source` → exe 同目录 → 上次记住的 → 自动探测），账号页与跑批页共用 | 登录 / 改配额 / 改通道 / 删除会写 |
-| CLI（维护用） | `run` / `accounts` 都认 `--source`，两条命令给同一个路径就是同一份 | 跑批结束写 `last_run` |
-
-**同时运行时的保证**：
-
-- 账号文件一律 **`.tmp` + `os.replace` 原子替换**（写前留 `.bak`）：读的一侧只会看到「旧文件」或「新文件」，
-  永远看不到半个 JSON；进程被杀也不会留下被截断的账号库（以前是原地截断写，属于会丢数据的写法）。
-- Windows 上 `os.replace` 与「别人正在读」会短暂互斥（读的一侧不共享删除权限），所以两侧都带退避重试：
-  写侧最多重试约 1.8 秒，读侧（`quota.load_json`）重试几十毫秒。实测 80 次替换 + 紧循环读取：读取零失败。
-- `tests/_quota_test.py` 锁住了这条：并发替换期间读到的永远是完整的 200 条数组。
-
-**仍然要注意的两点**（是行为差异，不是文件问题）：
-
-1. CLI `accounts` 查完会把积分写回 `balance-state.json`；先查再跑，跑批的「积分增量」就会变成 0（基线已被刷成当前值）。
-   要么先跑批再查，要么查询时加 `--no-state`（GUI 的「联网查积分」不写基线，没这个问题）。
-2. 同一个账号被两个进程同时打服务端（一边查一边跑），各自的限流器互不共享，容易撞 -98 频控。别在同一分钟里两件事都做。
-
-### 只想换「查积分」用的那份文件
-
-GUI 账号页表头上方有一行 **账号文件**：点「选择…」挑一份 `accounts.json`，或直接在框里改路径按回车。
-它只影响本页（清单 / 联网查积分 / 登录 / 改配额 / 改通道 / 删除），**跑批页的账号源一点不变**；
-选过之后记进 QSettings（键 `accounts_source`），下次打开还是它；文件被删/挪走了会自动退回默认源。
-
-命令行本来就分得开（维护用）：
-
-```bash
-python ilife798_batch.py accounts --source D:/别的/accounts.json   # 只查这份
-python ilife798_batch.py run --source C:/ilife798/accounts.json    # 跑那份
-```
-
-## 通道配置（App 1,1 / 小程序 1,5）
-
-一个账号最多两条通道，各存一个 token：`app_token`（App 1,1）与 `mini_token`（小程序 1,5）。
-跑批按「有哪个用哪个」，所以补一条、删一条都是对单个字段的操作，互不影响。
-
-GUI 账号页选中一行 → **改通道**（对话框标题「通道管理」）：
-
-| 在对话框里做什么 | 效果 |
-|---|---|
-| 往「App 1,1」输入框里贴 token | 只补 App 通道，小程序 token 原样保留 |
-| 往「小程序 1,5」输入框里贴 token | 只补小程序通道 |
-| 两个框都填 | 两条通道一起写 |
-| 某行点「手机号登录」 | 走完整登录链路（图形码 → 短信 → 短信码 → 换 token），**只把 token 填进这条通道的框**，点「保存通道」才落盘 |
-| 某行点「删除这条」 | 输入框清空并标记待删，点「保存通道」后这条通道的 token 消失 |
-| 点「保存通道」 | 一起落盘（写前留 `.bak`） |
-
-手机号取账号条目里存的 `phone`；没存过就在登录对话框里补填。
-登录完会核对返回的 uid 是否还是这条账号 —— 对不上会在状态行提示「注意：登录返回的 uid 与这条不一致」，
-不会悄悄写成另一条。
-
-| 想干什么 | 去哪儿 |
-|---|---|
-| 看每个号有哪几条通道 | 账号页清单的「通道」列（`App` / `小程序` / `App+小程序` / `无`） |
-| 补 / 删某条通道 | 账号页「改通道」 |
-| 手机号登录补通道 | 账号页「改通道」→ 对应行的「手机号登录」 |
-| 清掉整个号 | 账号页「删除选中账号」 |
-
-通道名在内部统一成 `app` / `mini`（界面显示成 `App 1,1` / `小程序 1,5`），大小写不敏感。
-删除只清那一个字段，配额（`expires_at` / `last_run`）、备注、手机号都不动；写前照例留 `.bak`。
-
-## 查积分与钱包余额
-
-跑批告诉你「任务跑成了没」，余额基线告诉你「比上次多了多少」，这个功能直接告诉你
-**这个号现在到底有多少分、钱包里还有多少钱**。两个都是只读 GET，不发 score-send。
-
-**永远是实时数**：每次运行都真的联网查一遍，不读本地缓存冒充结果 —— 所以不会出现
-「上次的数」或「基线里的旧值」。查不到就报错写进备注列，不拿旧数据顶上。
-
-GUI 账号页点 **联网查积分** 就是这个功能（后台线程跑，界面不冻）：
-积分列用的是「可用积分」，钱包列是现金 + 赠送，失败原因写在备注列。
-
-同样的查询在 CI / 脚本里也能跑（**维护用**）：
-
-```bash
-# 全部账号：积分 + 钱包现金/赠送/合计
-python src/ilife798_batch.py accounts --source accounts.json
-
-# 只看几个号（名字或 uid，逗号分隔）
-python src/ilife798_batch.py accounts --source accounts.json --names 27.1.13,26.12.14
-
-# 结果落 JSON（方便脚本消费）
-python src/ilife798_batch.py accounts --source accounts.json --json out.json
-```
-
-输出长这样：
-
-```
-账号     通道  可用积分  累计积分  现金  赠送  钱包合计  钱包            备注
--------  ----  --------  --------  ----  ----  --------  --------------  ----
-26.12.9  app   9565      43235     0.02  0     0.02      云南外事外语…
-27.1.13  app   820       10510     0     0     0         山西传媒学院
-共 3 个账号：积分查到 3 · 钱包查到 3 · 失败 0，可用积分合计 11825 分，钱包合计 0.05
-```
-
-### 两个积分数字不是一回事
-
-`acc/score/acc-score` 一次返回两个数，含义完全不同：
-
-| 列 | 接口字段 | 说明 |
-|---|---|---|
-| **可用积分** | `validScore` | 现在能用的余额，就是 App「积分明细」页显示的那个「可用积分」，可拿去兑换 |
-| 累计积分 | `totalScore` | 历史累计（**含已花掉的**），App 只拿它算增量 |
-
-实测同一个号 `validScore=9565` / `totalScore=43235` —— 两者差 4 倍多。
-**表格主列、汇总、报告一律用可用积分**；累计积分单独一列，不做「累计 − 已用」之类的减法猜测。
-到账核验（跑批增量）仍然用 `totalScore`，因为算「这一轮涨了多少」必须看累计值的差。
-
-钱包字段（对齐 `IlifeApi.kt` 的 `getWalletOwner` / `parseWallet`）：
-
-| 列 | 接口字段 | 说明 |
-|---|---|---|
-| 现金 | `aw.olCash` | 线上现金余额 |
-| 赠送 | `aw.olGift` | 线上赠送余额 |
-| 钱包合计 | `aw.total` | 现金+赠送（缺失时按四项相加） |
-| 钱包 | `aw.ep.name` | 当前钱包（端点）名 |
-
-另外：
-
-- 钱包端点只认 App 通道头（`ApplicationType: 1,1`），所以优先用 `app_token`；
-  只有 `mini_token` 的号会退回用它，查不到就在备注里写原因；
-- 积分和钱包分开容错：一个挂了另一个照样出数，失败原因写在备注列；
-- 查到的积分会顺手写回 `balance-state.json`（存的是 `totalScore`，跟跑批增量同口径），
-  所以「查一次 → 下次跑批」天然接上；不想要这个副作用就加 `--no-state`（GUI 的「联网查积分」不写基线）。
-
-## 账号页搜手机号（2026-11-29 起）
-
-账号页快照块下面多了一行 **搜手机号**，输入即过滤：
-
-- 手机号**任意几位**都能命中：`1380`（前段）、`1234`（中间/后段）、`139 1234`（带空格也认）；
-- 匹配的是文件里的完整手机号，跟列里打码的 `138****8000` 无关；
-- 清空输入框（或点框里的 ⊗）恢复全部；右侧提示写「匹配 N / 共 M」，没命中写「没有匹配（共 M 个账号）」；
-- 回车 = 选中第一个命中行并滚到可见，接着「登录 / 改配额 / 改通道 / 删除」就作用在它身上；
-- 搜索词带字母时顺带认 uid 和备注列（`cccc3333`、`小号丁`）；
-- **只过滤表格**：账号文件不动，四个快照数字仍按全部账号统计，刷新清单也保留搜索词。
-
-## 删除账号
-
-GUI 账号页选中一行 → **删除选中账号** → 弹框确认（标题「删除账号」，会写明 token 一起消失、旧文件留 `.bak`）。
-命中的条目连同 `app_token` / `mini_token` 一起消失，写文件前自动把旧文件复制成 `.bak`，
-删错了直接把 `.bak` 改回原名即可 —— 实现只有 `ilife798_store.delete_entries` 一处。
-
-- 只想停用一条通道、不删整个号：用「改通道」里的「删除这条」；
-- 老版本命令行里那套 `delete --uid/--name/--phone` 已随终端菜单一起移除，现在只有 GUI 这一个入口。
-
-## 积分增量（跑批结束自动显示）
-
-跑批自己的「到账核验」只看「本轮开始 → 本轮结束」，进程一退就没了；而「昨天跑的那轮到底有没有真的到账」
-要跨轮才看得出来。所以每个账号的 `totalScore` 会落成基线文件（默认 `C:/ilife798/balance-state.json`）：
-**跑批结束自动拿本轮结果和基线比一遍，打印每个账号、每个通道的增量，再把新基线写回去**，不用另外执行检查命令。
-
-```
-===== 汇总 =====
-甲：获得 30 分
-合计：30 分，耗时 41.2 秒
-
-===== 积分增量（对比上次基线） =====
-账号  通道  当前积分  上次  增量  状态      备注
-----  ----  --------  ----  ----  --------  ------------------
-甲    app   1030      1000  +30   增长
-乙    mini  500       500   +0    未变
-丙    app   5         -     -     首次基线
-丁    -     -         -     -     查询失败  本轮没拿到累计积分
-共 4 个账号：增长 1 · 未变 1 · 下降 0 · 首次基线 1 · 失败 1，合计 +30 分
-```
-
-状态含义：
-
-| 状态 | 含义 |
-|---|---|
-| `UP` | 比上次增长，给出增量 |
-| `SAME` | 没变：任务没跑成，或服务端还没结算 |
-| `DOWN` | 下降：被扣分，或换了通道导致口径不同 |
-| `NEW` | 首次记录 / 上次通道与本次不同（两条通道的 total 不能互相减） |
-| `ERROR` | 本轮没拿到累计积分（token 过期、网关不通），**保留上次基线**不被一次抖动冲掉 |
-
-另外：
-
-- 只在真跑（非 dry-run）且确实有账号跑完时才算增量；命令行的 `--no-balance-state` 连基线都不读写，只打印「汇总」；
-- 基线按 uid 索引，没拿到数的账号保留旧基线；基线文件路径可用 `--balance-state` 指定（维护用参数）；
-- 基线写入是原子替换（`.tmp` + `os.replace`），中途被杀不会留下半个 JSON。
-- GUI 里不用记这些参数：跑批页的结果表就是这张增量表的图形版（「上次 / 增量」两列跑完自动回填）。
-
-## 跑完自动关机（2026-11-28 起）
-
-「点一下、跑完自己关」：跑批**全部收尾之后**（报告、积分增量、基线都写完）再安排关机。
-Windows 走 `shutdown /s /t 60 /c "…"`，倒计时默认 60 秒，反悔就 `shutdown /a`。
-
-日常用 GUI 跑批页那个勾选框就够了，下面是同一条链路的命令行等价（维护用）：
-
-```bash
-# 跑完关机（默认倒计时 60 秒）
-python src/ilife798_batch.py run --source C:/ilife798/accounts.json --shutdown-after
-
-# 自定义倒计时（秒，0 = 立刻关）
-python src/ilife798_batch.py run --source C:/ilife798/accounts.json --shutdown-after --shutdown-delay 300
-
-# 只想看会执行什么命令：dry-run 不真关
-python src/ilife798_batch.py run --source C:/ilife798/accounts.json --shutdown-after --dry-run
-```
-
-| 入口 | 怎么开 |
-|---|---|
-| 图形界面 | 跑批页「运行设置」里的 **跑完自动关机** 勾选框（记在 QSettings，下次打开还在） |
-| 命令行 | `--shutdown-after`，配 `--shutdown-delay` 改倒计时 |
-
-只在这些条件下才关：**真跑完了，而且至少跑了一个号**。下面这些一律不关（日志会写明原因）：
-
-- 点了「停止」/ 出现 STOP 文件 —— 人还在机器前，别关；
-- `--dry-run` —— 没发写请求，不该关；
-- 跑批报错 / 会话过期；
-- 本轮一个号都没跑（比如今天都跑过了，账号全被过滤掉）；
-- 图形界面里跑批中**取消勾选**了（中途才勾上不会追加，下一轮生效）。
-
-平台差异：Windows `shutdown /s /t <秒>`（安排倒计时，`/a` 撤销）；Linux `systemctl poweroff`；
-macOS 走 System Events 关机；其它平台直接报「不支持」，不猜命令。
-
-## 发版（每次更新自动 release）
-
-每次推送到 `main`，`.github/workflows/release.yml` 都会自动打一个带 GUI 启动脚本的 release，
-不需要手动改版本号、也不需要手动传附件：
-
-| 步骤 | 做什么 |
-|---|---|
-| 1 | 算出 tag：`v<日期>-<构建号>`（例如 `v2026.11.18-12`）；手动触发可以填自己的版本号 |
-| 2 | 打包前先跑 `ilife798_pc.py selftest` + `ilife798_batch.py selftest`，离线自检不过就不发版 |
-| 3 | 组装 `ilife798-tools/`：`setup.bat`、`gui.bat`、`requirements.txt`、`README.md`、`使用说明.txt`、`tools/`（全部 `src/*.py` + 示例账号 + `VERSION`） |
-| 4 | 压成 `ilife798-tools-<tag>.zip` |
-| 5 | PyInstaller 打 GUI exe → 跑 `--smoke` 自检（非 OK 就中止）→ 压成 `ilife798-exe-<tag>-win64.zip` |
-| 6 | `gh release create` 发布这两个 zip，并附上自动生成的变更列表 |
-
-下载 release 压缩包解压后双击 `gui.bat` 就进图形界面（需要 Python 3.8+ 和 PySide6）；
-不想装环境就直接下 `ilife798-exe-<tag>-win64.zip`，解压双击 `ILife798.exe`：
-
-```
-ilife798-tools/
-├── setup.bat          环境自检（第一次用先跑这个）
-├── gui.bat            双击 → PySide6 图形界面
-├── requirements.txt   界面依赖（PySide6-Essentials）
-├── README.md
-├── 使用说明.txt
-└── tools/             ilife798_*.py + accounts.example.json + VERSION
-```
-
-账号库和积分基线始终在 `C:/ilife798/`，升级只覆盖代码，不会动账号和基线。
-想发一个指定版本号：Actions 页面手动 Run workflow，在 `tag` 里填 `v1.0.0` 即可。
-
-## 维护 / CI 用命令（不是普通用户入口）
-
-普通用户只用 `gui.bat` / `ILife798.exe`，下表中这些 `python src/*.py <子命令>` 是给
-CI、发版脚本和维护者用的 —— 它们没人机交互菜单，也不在 release 说明里宣传：
-
-| 命令 | 干什么 | 谁在用 |
-|---|---|---|
-| `python src/ilife798_env.py` | 运行环境自检 + 自动补全 | `setup.bat` |
-| `python src/ilife798_pc.py selftest` / `probe` | 签名与限流离线校验 / 网关·盐·token 探测 | `tests/run_tests.sh`；设置页里那两个按钮是同一套实现 |
-| `python src/ilife798_batch.py selftest` / `run` / `accounts` | 批量离线校验 / 跑批 / 查积分与钱包 | `tests/run_tests.sh`、`.github/workflows/release.yml` |
-| `python src/ilife798_pc.py login` | 无 GUI 环境下手机号登录拿 token | 维护脚本 |
-| `python src/ilife798_exe.py` | 更新本机 exe（取 release → 备份 → 部署 → `--smoke`） | `update-exe.bat` |
-| `python src/ilife798_captcha.py <png> --mode ascii` | 把一张验证码图单独渲染到终端 | 排查验证码看不清时 |
-
-参数以各模块的 `--help` 为准（例如 `python src/ilife798_batch.py --help`）。
-
-已删除、不要再找的两个模块：`ilife798_action.py`（Actions 侧账号快照 / 三边对数 / 触发跑批与查积分）
-与 `ilife798_sync.py`（把账号库同步成仓库 secret）。终端交互菜单
-（`ilife798_menu.py` / `ilife798_launch.py` / `run.bat` / `run-menu.bat`）也一起删了，
-上面这些子命令**不会**变成菜单或 Actions 入口回来。
 
 ## 注意事项
 
-- 账号凭证只留在本机：**不要**把 `accounts.json` / `backup.json`（以及老版本的 `extra.json`）提交进仓库（`.gitignore` 已挡住）。
-- 脚本里内置了网关地址和签名盐（从官方 release 产物还原）。若要公开仓库，请自行决定是否接受这些值被公开；
-  需要换可以用参数或环境变量覆盖：`--gateway` / `--app-salt` / `--mini-salt`，或 `ILIFE798_API_GATEWAY` /
-  `ILIFE798_SIGN_SALT` / `ILIFE798_MINI_SIGN_SALT`。
-- 跑批时网络到网关可能较慢或偶发失败，脚本对 `-98` 限流有退避、对查询有重试；
-  连续失败先本地 `python src/ilife798_pc.py probe` 验证网关连通（GUI 设置页也有同一个探测按钮）。
+- 账号凭证只留在本机：**不要**把 `accounts.json` / `backup.json` / `extra.json` 提交进仓库（`.gitignore` 已挡住）。
+- 脚本内置网关地址与签名盐（从官方 release 产物还原），可用 `--gateway` / `--app-salt` / `--mini-salt`
+  或 `ILIFE798_API_GATEWAY` / `ILIFE798_SIGN_SALT` / `ILIFE798_MINI_SIGN_SALT` 覆盖。
+- 网络偶发失败与 `-98` 限流已有退避和重试；连续失败先用 `python src/ilife798_pc.py probe` 验证网关。
+- 已知取舍：登录窗一次只处理一个通道（两个都要就登录两次）；主题只有深色一套。
+- **本项目已停止维护**，上述问题不会再修；协议一旦变更，请自行处理或转向上面的原项目。
 
 ## 免责声明
 
