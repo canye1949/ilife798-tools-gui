@@ -397,7 +397,9 @@ update-exe.bat --dry-run   # 只看会做什么，不动文件
 - 判定点在跑批入口（GUI「开始跑批」与批量子命令 `ilife798_batch.py run`）；跑批期间每轮结果
   累加进账本，未达标的号下一次点「开始跑批」会重新放回本轮。第二天 `last_run` 与账本都换天，自动恢复。
 - 签名适配：App 通道 3.1.11+ 改为 **BLAKE3 keyed**（key = K8(8B) ‖ a(tv)(8B) ‖ b(token)(8B) ‖ c(path)(8B)，
-  输出 16 字节 hex），版本号/UA 升到 `3.1.12`；小程序通道仍为 `md5(adId + bucket + token[-8:] + uid[-8:] + salt)`。
+  输出 16 字节 hex），版本号/UA 升到 `3.1.12`；`/api/v1/acc/login` 登录同样走这套
+  （`c(path)` 取 `acclogin`，`b(token)` 位置传手机号，`data` 为排序后的 `authCode=...&un=...`），
+  仅小程序登录仍为 `md5(...)`。
   `src/ilife798_pc.py` 内置纯 Python BLAKE3，不依赖 `blake3` 包。
 
 **折算老数据**

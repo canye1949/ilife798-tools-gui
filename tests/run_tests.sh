@@ -36,7 +36,7 @@ run "batch selftest"   "$PY" "$SRC/ilife798_batch.py" selftest
 run "wallet exchange"  "$PY" "$ROOT/tests/_exchange_test.py"
 
 # 单元 / 端到端 / 多账号场景测试
-for t in _batch_callback_test _pc_smoke _pc_e2e _pc_multi _quota_test _daily_target_test _quota_required_test _login_rounds_test _points_delta_test _captcha_test _env_test _power_test _login_save_test _account_info_test _points_missing_test _channel_test _delete_test _gui_test _gui_layout_test _gui_batch_rows_test _gui_points_missing_test _gui_accounts_source_test _gui_accounts_search_test _exe_test; do
+for t in _batch_callback_test _pc_smoke _pc_e2e _pc_multi _quota_test _daily_target_test _quota_required_test _login_rounds_test _login_sign_test _points_delta_test _captcha_test _env_test _power_test _login_save_test _account_info_test _points_missing_test _channel_test _delete_test _gui_test _gui_layout_test _gui_batch_rows_test _gui_points_missing_test _gui_accounts_source_test _gui_accounts_search_test _exe_test; do
   if [ -f "$ROOT/tests/$t.py" ]; then
     run "$t" "$PY" "$ROOT/tests/$t.py"
   fi

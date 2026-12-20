@@ -102,8 +102,25 @@ def log(msg):
 # ---------------------------------------------------------------- 签名（对齐 Signer.kt）
 
 
-def sign_login(phone, code, salt):
-    return md5("authCode=%s&un=%s%s" % (code, phone, salt))
+def sign_login(phone, code, salt=None, is_app=True, time_ms=None):
+    """登录签名。
+
+    App 通道（3.1.11+ 官方包）：BLAKE3 keyed，key = K8 || a(tv) || b(phone) || c(path)，
+    c('/api/v1/acc/login') = 'acclogin'，data = 'authCode=<code>&un=<phone>'（按参数名排序），
+    输出 16 字节 hex；tv = 30 * (time_ms // 30000)。
+    小程序通道：md5('authCode=<code>&un=<phone>' + salt)。
+    """
+    data = "authCode=%s&un=%s" % (code, phone)
+    if not is_app:
+        return md5(data + (salt or ""))
+    if time_ms is None:
+        time_ms = int(time.time() * 1000)
+    else:
+        time_ms = int(time_ms)
+    tv = str(30 * (time_ms // 30000))
+    key32 = (_APP_SIGN_K8 + _a_of_tv(tv).encode() + _b_of_token(phone).encode()
+             + _APP_SIGN_C_LOGIN.encode())
+    return _b3_keyed_16(key32, data.encode()).hex()
 
 
 def _b3_keyed_16(key32, data):
@@ -181,6 +198,7 @@ def _b_of_token(token):
 # c('/api/v1/acc/score/score-send') = 'coresend'
 _APP_SIGN_K8 = bytes.fromhex("59733379783d6a37")
 _APP_SIGN_C = "coresend"
+_APP_SIGN_C_LOGIN = "acclogin"   # c('/api/v1/acc/login')：小写去符号后补零取末 8 位
 
 
 def sign_at(ad_id, token, uid, time_ms, salt, is_app=None):
@@ -351,10 +369,14 @@ class Client:
         return self._body_json(self._call("POST", "acc/login/code", headers, body))
 
     def login(self, phone, sms_code, is_mini=False):
-        salt = self.mini_salt if is_mini else self.app_salt
-        if not salt:
-            raise ApiError("缺少盐：%s" % ("MINI_SIGN_SALT" if is_mini else "SIGN_SALT"))
-        sign = sign_login(phone, sms_code, salt)
+        if is_mini:
+            if not self.mini_salt:
+                raise ApiError("缺少盐：MINI_SIGN_SALT")
+            sign = sign_login(phone, sms_code, self.mini_salt, is_app=False)
+        else:
+            # App 1,1 登录与任务签名一致：BLAKE3 keyed，不再用 SIGN_SALT
+            sign = sign_login(phone, sms_code, is_app=True,
+                              time_ms=self._now_for_sign(True))
         headers = self._headers(
             app_type=APP_TYPE_POINTS if is_mini else APP_TYPE_DEVICE,
             version=MINI_LOGIN_VERSION if is_mini else VERSION_CODE,
@@ -858,10 +880,23 @@ def cmd_selftest(_args):
     check("md5('hello')", md5("hello"), "5d41402abc4b2a76b9719d911017c592")
 
     salt = "AbCdEfGhIjKlMnOpQrStUvWxYz12345"
-    check("login sign", sign_login("13800000000", "1234", salt), md5("authCode=1234&un=13800000000" + salt))
-
     # 对齐到 30 秒时间桶的起点，才能验证「桶内 29999ms 不变、跨 30000ms 变化」
     base = (1_700_000_000_000 // 30000) * 30000
+
+    # 小程序登录仍是 MD5；App 登录对齐官方 3.1.11+ 的 BLAKE3 keyed
+    check("login sign（小程序 md5）",
+          sign_login("13800000000", "1234", salt, is_app=False),
+          md5("authCode=1234&un=13800000000" + salt))
+    # 固定向量：tv=1699999980 → a=99999980、b(phone)=38001380、c=acclogin
+    check("login sign（App BLAKE3 keyed）",
+          sign_login("13800138000", "1234", time_ms=base),
+          "045a78715d87195cea6543cbff9a1b72")
+    check("login sign App 桶内相同",
+          sign_login("13800138000", "1234", time_ms=base),
+          sign_login("13800138000", "1234", time_ms=base + 29999))
+    check("login sign App 跨桶变化",
+          sign_login("13800138000", "1234", time_ms=base)
+          != sign_login("13800138000", "1234", time_ms=base + 30000), True)
     a = sign_at("ad-1", "token-abcdefgh", "uid-12345678", base, salt)
     b = sign_at("ad-1", "token-abcdefgh", "uid-12345678", base + 29999, salt)
     c = sign_at("ad-1", "token-abcdefgh", "uid-12345678", base + 30000, salt)
