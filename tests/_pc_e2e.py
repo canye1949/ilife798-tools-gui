@@ -14,7 +14,8 @@ UID = "652663612"
 seen = []
 
 def expect_sign(ad_id, t):
-    return hashlib.md5((ad_id + str(30 * (t // 30000)) + TOKEN[-8:] + UID[-8:] + SALT).encode()).hexdigest()
+    # 3.1.12 App 通道：BLAKE3 keyed（固定向量由 pc selftest 覆盖，这里核对 HTTP 透传）
+    return pc.sign_at(ad_id, TOKEN, UID, t, SALT, True)
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -33,7 +34,7 @@ class H(BaseHTTPRequestHandler):
         seen.append(("GET", u.path, dict(self.headers)))
         if u.path == "/acc/score/mission-lst":
             assert self.headers["ApplicationType"] == "1,1", self.headers["ApplicationType"]
-            assert self.headers["VersionCode"] == "3.1.9", self.headers["VersionCode"]
+            assert self.headers["VersionCode"] == "3.1.12", self.headers["VersionCode"]
             assert self.headers["Authorization"] == TOKEN
             self._json({"code": 0, "data": {
                 "missions": [
@@ -61,7 +62,7 @@ class H(BaseHTTPRequestHandler):
         sign = q.get("sign", [""])[0]
         assert q.get("s") == ["1"], "App 通道必须带 &s=1"
         assert self.headers["ApplicationType"] == "1,1"
-        assert self.headers["VersionCode"] == "3.1.9"
+        assert self.headers["VersionCode"] == "3.1.12"
         payload = json.loads(body)
         ad_id = payload["adId"]
         now = int(time.time() * 1000)

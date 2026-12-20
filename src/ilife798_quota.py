@@ -452,13 +452,26 @@ def migrate_runs_to_expiry(paths: Sequence[str], now: Optional[datetime] = None,
     return out
 
 
-def filter_ran_today(paths: Sequence[str], uids: Sequence[str],
-                     now: Optional[datetime] = None) -> List[str]:
-    """返回今天已经跑过的 uid（调用方把这些账号从本轮里摘掉）。"""
+def _scan_day(paths: Sequence[str], uids: Sequence[str],
+              now: Optional[datetime] = None, ledger_path: Optional[str] = None):
+    """扫一遍账号数组文件：返回 (今天已跑且达标 uid, 今天已跑但未达标 uid)。
+
+    “达标”由 ilife798_daily 判定：今日增量 ≥ 该账号通道的目标（小程序 100 / App 200 /
+    双端 300，左右按 90% 算）。账本缺失、读不出来或模块异常时，未达标的判断按“未达标”
+    处理——宁可多跑一轮，也不让当天没拿到积分的号被当成已跑。
+    """
     wanted = {str(uid) for uid in uids if str(uid or "").strip()}
     if not wanted:
-        return []
+        return [], []
+    daily = None
+    ledger = None
+    try:
+        import ilife798_daily as daily          # 延迟导入：老环境没有这个模块时退回旧行为
+        ledger = daily.load_ledger(ledger_path)
+    except Exception:
+        daily = None
     done: List[str] = []
+    short: List[str] = []
     for path in dict.fromkeys(p for p in paths if p):
         if not is_plain_array_file(path):
             continue
@@ -468,9 +481,39 @@ def filter_ran_today(paths: Sequence[str], uids: Sequence[str],
             continue
         for entry in entries:
             uid = str(entry.get("uid") or "")
-            if uid in wanted and ran_today(entry, now) and uid not in done:
-                done.append(uid)
+            if uid not in wanted or not ran_today(entry, now):
+                continue
+            met = True
+            if daily is not None:
+                try:
+                    met = daily.is_met(entry, ledger, now)
+                except Exception:
+                    met = False
+            if met:
+                if uid not in done:
+                    done.append(uid)
+            elif uid not in short:
+                short.append(uid)
+    return done, short
+
+
+def filter_ran_today(paths: Sequence[str], uids: Sequence[str],
+                     now: Optional[datetime] = None,
+                     ledger_path: Optional[str] = None) -> List[str]:
+    """返回今天已经跑过【且达到每日增量目标】的 uid（调用方把这些账号从本轮里摘掉）。
+
+    今日已跑但没拿到对应增量的账号不在这里返回，调用方会重新执行它们。
+    """
+    done, _short = _scan_day(paths, uids, now, ledger_path)
     return done
+
+
+def ran_today_unmet(paths: Sequence[str], uids: Sequence[str],
+                    now: Optional[datetime] = None,
+                    ledger_path: Optional[str] = None) -> List[str]:
+    """今天已经跑过但今日增量没达标的 uid（会被重新放回本轮执行）。"""
+    _done, short = _scan_day(paths, uids, now, ledger_path)
+    return short
 
 
 def mark_ran(paths: Sequence[str], uids: Sequence[str],

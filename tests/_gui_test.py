@@ -95,6 +95,9 @@ with open(DEMO, "w", encoding="utf-8") as _handle:
     _json_demo.dump(_rows, _handle, ensure_ascii=False, indent=2)
 demo = DEMO
 
+# 每日增量账本指向临时文件，避免读到本机 C:/ilife798/daily-gain.json
+os.environ["ILIFE798_DAILY_GAIN"] = os.path.join(tempfile.mkdtemp(), "daily-gain.json")
+
 # 界面用例用一份独立的 QSettings：本机跑过真界面的话 accounts_source 会指向真实账号库，
 # 账号页就会读到几十个真号，而这里断言的是样例文件。
 from PySide6.QtCore import QSettings as _QSettings
@@ -109,7 +112,7 @@ check("默认停在跑批页", window.stack.currentIndex(), 0)
 check("账号页读到演示账号", window.accounts_page.table.rowCount(), 4)
 check("账号页到期列读到 expires_at", "天" in window.accounts_page.table.item(0, 5).text(), True)
 check("账号页今日列（今天没跑过）", window.accounts_page.table.item(0, 6).text(), "可跑")
-check("账号页今日列（今天跑过）", window.accounts_page.table.item(2, 6).text(), "已跑")
+check("账号页今日列（今天跑过未达标）", window.accounts_page.table.item(2, 6).text(), "未达标 0/100")
 check("没有到期日显示不过期", window.accounts_page.table.item(1, 5).text(), "不过期")
 window.switch_page(2)
 check("能切到设置页", window.stack.currentIndex(), 2)

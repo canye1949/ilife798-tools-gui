@@ -18,10 +18,10 @@ ILife798 PC —— 积分任务移植版（不含设备控制）
            bucket = 30 * (now_ms // 30000)
 
 通道矩阵（ApiConfig.kt 实测定稿）：
-    ApplicationType "1,1"  App     VersionCode 3.1.9                  salt=--app-salt
+    ApplicationType "1,1"  App     VersionCode 3.1.12                 salt=--app-salt
     ApplicationType "1,5"  小程序  登录 2.0.83 / 业务 2.0.178          salt=--mini-salt
     两通道的盐不可互换，版本号与通道必须配对，否则服务端判「验签失败」。
-    服务端按 UA 前缀选盐，UA 固定 Android_ilife798_3.1.9，PC 用 Android 盐即可。
+    服务端按 UA 前缀选盐，UA 固定 Android_ilife798_3.1.12（App 通道签名 3.1.11+ 为 BLAKE3 keyed）。
 
 用法：
     python ilife798_pc.py selftest
@@ -58,7 +58,7 @@ from email.utils import parsedate_to_datetime
 
 APP_TYPE_DEVICE = "1,1"
 APP_TYPE_POINTS = "1,5"
-VERSION_CODE = "3.1.9"
+VERSION_CODE = "3.1.12"
 MINI_LOGIN_VERSION = "2.0.83"
 MINI_VERSION = "2.0.178"
 USER_AGENT = "Android_ilife798_" + VERSION_CODE
@@ -106,9 +106,100 @@ def sign_login(phone, code, salt):
     return md5("authCode=%s&un=%s%s" % (code, phone, salt))
 
 
-def sign_at(ad_id, token, uid, time_ms, salt):
+def _b3_keyed_16(key32, data):
+    """纯 Python BLAKE3 keyed hash，16 字节输出（3.1.11+ App 通道签名用；不依赖 blake3 包）。"""
+    _IV = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+           0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
+    _PERM = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8]
+    _M32 = 0xFFFFFFFF
+
+    def _rotr(x, n):
+        return ((x >> n) | (x << (32 - n))) & _M32
+
+    def _g(s, a, b, c, d, mx, my):
+        s[a] = (s[a] + s[b] + mx) & _M32
+        s[d] = _rotr(s[d] ^ s[a], 16)
+        s[c] = (s[c] + s[d]) & _M32
+        s[b] = _rotr(s[b] ^ s[c], 12)
+        s[a] = (s[a] + s[b] + my) & _M32
+        s[d] = _rotr(s[d] ^ s[a], 8)
+        s[c] = (s[c] + s[d]) & _M32
+        s[b] = _rotr(s[b] ^ s[c], 7)
+
+    def _round(s, m):
+        _g(s, 0, 4, 8, 12, m[0], m[1])
+        _g(s, 1, 5, 9, 13, m[2], m[3])
+        _g(s, 2, 6, 10, 14, m[4], m[5])
+        _g(s, 3, 7, 11, 15, m[6], m[7])
+        _g(s, 0, 5, 10, 15, m[8], m[9])
+        _g(s, 1, 6, 11, 12, m[10], m[11])
+        _g(s, 2, 7, 8, 13, m[12], m[13])
+        _g(s, 3, 4, 9, 14, m[14], m[15])
+
+    def _compress(cv, block_words, counter, block_len, flags):
+        st = list(cv) + _IV[:4] + [counter & _M32, (counter >> 32) & _M32, block_len, flags]
+        m = list(block_words)
+        for r in range(7):
+            _round(st, m)
+            if r != 6:
+                m = [m[i] for i in _PERM]
+        return [st[i] ^ st[i + 8] for i in range(8)] + [st[i + 8] ^ cv[i] for i in range(8)]
+
+    def _words(b):
+        return [int.from_bytes(b[i:i + 4], "little") for i in range(0, len(b), 4)]
+
+    kw = _words(key32)[:8]
+    flags = 16                                   # BLAKE3 KEYED_HASH
+    cv = list(kw)
+    blen = len(data)
+    nblocks = max(1, (blen + 63) // 64)
+    for i in range(nblocks):
+        raw = data[i * 64:(i + 1) * 64]
+        last = i == nblocks - 1
+        bf = flags | (1 if i == 0 else 0) | (2 if last else 0) | (8 if last else 0)
+        blk = raw + bytes(64 - len(raw))
+        out = _compress(cv, _words(blk), 0, len(raw), bf)
+        if last:
+            return b"".join(out[w].to_bytes(4, "little") for w in range(4))
+        cv = out[:8]
+    return b""
+
+
+def _a_of_tv(tv):
+    return str(tv).rjust(8, "0")[-8:]
+
+
+def _b_of_token(token):
+    token = token or ""
+    if len(token) < 8:
+        return token.rjust(8, "0")
+    i = (len(token) - 8) // 2
+    return token[i:i + 8]
+
+
+# 3.1.11+ App 通道签名密钥：K8(8 字节) || a(tv)(8) || b(token)(8) || c(path)(8)
+# c('/api/v1/acc/score/score-send') = 'coresend'
+_APP_SIGN_K8 = bytes.fromhex("59733379783d6a37")
+_APP_SIGN_C = "coresend"
+
+
+def sign_at(ad_id, token, uid, time_ms, salt, is_app=None):
+    """任务签名。
+
+    App 通道（3.1.11+ 官方包）：BLAKE3 keyed，key = K8 || a(tv) || b(token) || c(path)，
+    输出 16 字节 hex；tv = 30 * (time_ms // 30000)。
+    小程序通道：md5(adId + bucket + token[-8:] + uid[-8:] + salt)，bucket 同 tv。
+    is_app=None 时按「salt 是否为小程序盐」判断（兼容只有旧调用点的测试）。
+    """
     bucket = 30 * (time_ms // 30000)
-    return md5("%s%d%s%s%s" % (ad_id, bucket, token[-8:], uid[-8:], salt))
+    if is_app is None:
+        is_app = salt != DEFAULT_MINI_SALT
+    if not is_app:
+        return md5("%s%d%s%s%s" % (ad_id, bucket, token[-8:], uid[-8:], salt))
+    tv = str(bucket)
+    str4 = "%s%s%s%s" % (ad_id, tv, token[-8:], uid[-8:])
+    key32 = _APP_SIGN_K8 + _a_of_tv(tv).encode() + _b_of_token(token).encode() + _APP_SIGN_C.encode()
+    return _b3_keyed_16(key32, str4.encode()).hex()
 
 
 def current_weekday():
@@ -401,7 +492,7 @@ class Client:
         salt = self.app_salt if is_app else self.mini_salt
         if not salt:
             raise ApiError("缺少盐：%s" % ("SIGN_SALT" if is_app else "MINI_SIGN_SALT"))
-        sign = sign_at(ad_id, token, uid, self._now_for_sign(is_app), salt)
+        sign = sign_at(ad_id, token, uid, self._now_for_sign(is_app), salt, is_app)
         path = "acc/score/score-send?sign=%s%s" % (sign, "&s=1" if is_app else "")
         payload = self._body_json(self._call("POST", path, self._score_headers(token, is_app), body), token)
         return {"success": payload.get("code") == CODE_OK, "code": payload.get("code", -1), "msg": payload.get("msg", "")}
@@ -636,9 +727,11 @@ def run_account(client, account, args):
             daily_token = account["app_token"] if r["is_app"] else account["mini_token"]
 
     before = None
+    before_channel = ""
     for token, is_app in tokens:
         try:
             before = client.points(token, is_app)
+            before_channel = "app" if is_app else "mini"
             break
         except (ApiError, SessionExpired) as e:
             log("%s 积分基线查询失败：%s" % (name, e))
@@ -742,7 +835,8 @@ def run_account(client, account, args):
     msg = ("到账核验失败，本地估算 %d 分" % gained) if verified is None \
         else ("到账 +%d 分（本地估算 %d 分）" % (verified, gained))
     log("%s 完成：%s" % (name, msg))
-    return {"name": name, "gained": verified if verified is not None else gained, "message": msg}
+    return {"name": name, "uid": uid, "channel": before_channel,
+            "gained": verified if verified is not None else gained, "message": msg}
 
 
 # ---------------------------------------------------------------- 命令
@@ -774,8 +868,17 @@ def cmd_selftest(_args):
     check("30s 桶内相同", a, b)
     check("跨桶变化", a != c, True)
 
-    want = md5("ad%d%s%s%s" % (30 * (base // 30000), "abcdefgh", "12345678", salt))
-    check("签名原文结构", sign_at("ad", "token-abcdefgh", "uid-12345678", base, salt), want)
+    # App 通道 3.1.11+ 换成 BLAKE3 keyed（固定向量：tv=1699999980 → a=99999980、b=ken-abcd、c=coresend）
+    check("App 签名（BLAKE3 keyed）",
+          sign_at("ad", "token-abcdefgh", "uid-12345678", base, salt),
+          "ed743b260361bd479609fd562c728a3d")
+    mini_salt = "K9xP2QnR5T8wY3fA7cE1gJ4mL6oU0sZ"
+    check("小程序签名（md5，未变）",
+          sign_at("ad", "token-abcdefgh", "uid-12345678", base, mini_salt),
+          md5("ad%d%s%s%s" % (30 * (base // 30000), "abcdefgh", "12345678", mini_salt)))
+    check("小程序签名桶内相同",
+          sign_at("ad", "token-abcdefgh", "uid-12345678", base, mini_salt),
+          sign_at("ad", "token-abcdefgh", "uid-12345678", base + 29999, mini_salt, False))
 
     lim = TokenRateLimiter(1000)
     now = 1_000_000
@@ -983,20 +1086,26 @@ def cmd_run(args):
         log("警告：缺少 %s，对应通道的 score-send 会验签失败" % "、".join(missing))
 
     accounts = load_accounts(args.accounts, args.import_backup, args.names)
-    # 一天一次：今天已经跑过的账号本轮跳过（配额 = 到期日 + 每天一次）
+    # 一天一次 + 每日增量目标：今天跑过且达标才跳过；跑过但没拿到
+    # 小程序 100 / App 200 / 双端 300（左右按 90% 算）的账号放回本轮重跑。
     try:
         import ilife798_quota as quota
-        ran = set(quota.filter_ran_today(list(args.accounts or []),
-                                         [str(a.get("uid") or "") for a in accounts]))
+        uids = [str(a.get("uid") or "") for a in accounts]
+        ran = set(quota.filter_ran_today(list(args.accounts or []), uids))
+        short = quota.ran_today_unmet(list(args.accounts or []), uids)
     except Exception as exc:
         ran = set()
+        short = []
         log("配额模块不可用，跳过「今天已跑」过滤：%s" % exc)
+    if short:
+        short_names = [a["name"] for a in accounts if str(a.get("uid") or "") in short]
+        log("今天跑过但未达每日增量目标，重新执行 %d 个：%s" % (len(short_names), "、".join(short_names)))
     if ran:
         skipped = [a["name"] for a in accounts if str(a.get("uid") or "") in ran]
-        log("今天已经跑过，跳过 %d 个：%s（明天再跑）" % (len(skipped), "、".join(skipped)))
+        log("今天已经达标，跳过 %d 个：%s（明天再跑）" % (len(skipped), "、".join(skipped)))
         accounts = [a for a in accounts if str(a.get("uid") or "") not in ran]
         if not accounts:
-            log("本轮没有可跑账号：全部都在今天跑过了")
+            log("本轮没有可跑账号：全部都在今天达标了")
             return 0
     log("载入 %d 个账号：%s" % (len(accounts), "、".join(a["name"] for a in accounts)))
     for a in accounts:
@@ -1039,6 +1148,11 @@ def cmd_run(args):
     print("合计：%d 分" % total)
 
     if not args.dry_run and results:
+        try:
+            import ilife798_daily as daily
+            daily.record(results)
+        except Exception as exc:
+            log("记录今日增量失败：%s" % exc)
         try:
             import ilife798_quota as quota
             marked = quota.mark_ran(list(args.accounts or []),

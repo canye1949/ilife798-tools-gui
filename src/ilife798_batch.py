@@ -1063,20 +1063,28 @@ def cmd_run(args) -> int:
         raise SystemExit("至少给一个账号来源：--source / --accounts / --import-backup")
 
     accounts = load_accounts(files, backups, args.names)
-    # 一天一次：今天已经跑过的账号本轮直接跳过（last_run 由上一轮跑完写回）
+    # 一天一次 + 每日增量目标：今天跑过且达标才跳过；跑过但没拿到
+    # 小程序 100 / App 200 / 双端 300（左右按 90% 算）的账号放回本轮重跑。
     try:
         import ilife798_quota as quota
-        ran = set(quota.filter_ran_today(files, [str(a.get("uid") or "") for a in accounts]))
+        uids = [str(a.get("uid") or "") for a in accounts]
+        ran = set(quota.filter_ran_today(files, uids, ledger_path=getattr(args, "daily_gain", None)))
+        short = quota.ran_today_unmet(files, uids, ledger_path=getattr(args, "daily_gain", None))
     except Exception as exc:
         ran = set()
+        short = []
         log("配额模块不可用，跳过「今天已跑」过滤：%s" % exc)
+    if short:
+        short_names = [label_of(a) for a in accounts if str(a.get("uid") or "") in short]
+        log("今天跑过但未达每日增量目标，重新执行 %d 个：%s"
+            % (len(short_names), "、".join(short_names)))
     if ran:
         skipped_names = [label_of(a) for a in accounts if str(a.get("uid") or "") in ran]
-        log("今天已经跑过，跳过 %d 个：%s（明天再跑一次即可）"
+        log("今天已经达标，跳过 %d 个：%s（明天再跑一次即可）"
             % (len(skipped_names), "、".join(skipped_names)))
         accounts = [a for a in accounts if str(a.get("uid") or "") not in ran]
         if not accounts:
-            log("本轮没有可跑账号：全部都在今天跑过了（配额按天算，一天一次）")
+            log("本轮没有可跑账号：全部都在今天达标了（配额按天算，一天一次）")
             if args.shutdown_after:
                 log("本轮一个号都没跑，不自动关机（避免白关一次机器）")
             return 0
@@ -1145,6 +1153,11 @@ def cmd_run(args) -> int:
     print("合计：%d 分，耗时 %.1f 秒%s" % (total_gained, elapsed_ms / 1000.0, "，已停止" if stopped else ""))
 
     if not args.dry_run and results:
+        try:
+            import ilife798_daily as daily
+            daily.record(results, path=getattr(args, "daily_gain", None))
+        except Exception as exc:
+            log("记录今日增量失败：%s" % exc)
         _mark_ran(files, results)
 
     if not args.dry_run and results and not args.no_balance_state:
@@ -1587,6 +1600,8 @@ def main(argv: Sequence[str]) -> int:
     s1.add_argument("--progress-lines", action="store_true", help="逐条打印进度行（通知正文格式）")
     s1.add_argument("--balance-state", help="积分基线文件（跑批结束按它算增量），默认 C:/ilife798/balance-state.json")
     s1.add_argument("--no-balance-state", action="store_true", help="不读也不写积分基线（不显示对比上次的增量）")
+    s1.add_argument("--daily-gain", help="每日增量账本文件，默认 C:/ilife798/daily-gain.json；"
+                                         "目标：小程序 100 / App 200 / 双端 300（左右按 90%% 算达标）")
     s1.add_argument("--shutdown-after", action="store_true",
                     help="跑批结束后关机（Windows 用 shutdown /s；被停止或 dry-run 时不关）")
     s1.add_argument("--shutdown-delay", type=int, default=60,

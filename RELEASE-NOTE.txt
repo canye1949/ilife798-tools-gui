@@ -1,6 +1,22 @@
 ILife798 工具包（GUI 版）
 =====================================
 
+ILife798 工具包（GUI 版）v2026.12.20
+=====================================
+
+[每日积分增量目标]
+  - 定义小程序每天 100 / App 200 / 双端 300，“左右”按 90% 算达标线（90/180/270）
+  - 今天跑过但没拿到对应增量的账号，即使 last_run 是今天也会重新执行
+  - 新增每日增量账本 C:/ilife798/daily-gain.json（只留 7 天，可用 ILIFE798_DAILY_GAIN 改路径）
+  - 账号页“今日”列显示：可跑 / 已达标 X/Y / 未达标 X/Y
+  - 目标与容差可用 ILIFE798_TARGET_MINI / APP / BOTH / TOLERANCE 覆盖
+
+[官方 App 3.1.11+ 签名适配]
+  - App 通道 VersionCode / UA 升到 3.1.12（3.1.11 官方包已被服务端判“版本过低”）
+  - App 通道签名改为 BLAKE3 keyed 16 字节（内置纯 Python 实现，不依赖 blake3 包）
+  - 小程序通道签名保持 md5 不变
+
+
 本版本移除终端交互菜单（ilife798_menu.py / ilife798_launch.py / run.bat / run-menu.bat /
 tkinter 验证码小窗 ilife798_captcha_gui.py），只保留 PySide6 图形界面作为人机入口。
 

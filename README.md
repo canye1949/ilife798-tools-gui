@@ -24,7 +24,8 @@ GitHub Actions 现在只用来发版：推送 main 后自动跑离线自检、�
 本项目的一切都建立在原项目之上：
 
 **[ilife798/ilife798](https://github.com/ilife798/ilife798)** —— 慧生活 798 三方端。
-接口路径、签名算法（`md5(adId + bucket + token[-8:] + uid[-8:] + salt)`）、双通道的
+接口路径、签名算法（小程序通道 `md5(adId + bucket + token[-8:] + uid[-8:] + salt)`；
+3.1.11+ App 通道 BLAKE3 keyed）、双通道的
 `ApplicationType` 与版本号配对、任务列表结构、签到与到账核验的语义，全部来自它；
 这里的 Python 只是把同一套协议换了个运行时重写，**没有它就没有这份代码**。
 原项目本身也标注了它感谢 [Jursin](https://github.com/Jursin) 的工作 —— 这条链路上的贡献都值得被记住。
@@ -235,7 +236,7 @@ bash tests/run_tests.sh                # 与 CI 完全一致的测试入口（�
 | 场景 | 行为 |
 |---|---|
 | 配额维度 | 只有到期日 `expires_at`；`runs_left` 字段不再写入，读到时迁移 |
-| 跑批频率 | 一天一次：`last_run == 今天` 的账号本轮直接跳过（dry-run 不写 `last_run`） |
+| 跑批频率 | 一天一次 + 每日增量目标：`last_run == 今天` 且今日增量达标才跳过；跑过但没达标的账号会被重新执行（dry-run 不写 `last_run`、不记账） |
 | 录入 / 登录**新账号** | 必须给到期日（`2026-12-31` / `30`=30 天 / `+30d`）；不给就拒写 |
 | 老账号重登 / 补另一通道 | 沿用文件里原有的 `expires_at`，不用重填，也不会被抹掉 |
 | 确实要建一条不过期的号 | GUI：给老号留空即沿用原到期日，清空即不过期；命令行 `login --allow-unlimited` 是维护路径 |
@@ -370,11 +371,34 @@ update-exe.bat --dry-run   # 只看会做什么，不动文件
 | 字段 | 含义 | 谁写 |
 |---|---|---|
 | `expires_at` | 到期日 `YYYY-MM-DD`；空/缺省 = 不过期。过期后清单整行标红，但不会自动删号 | 登录、录入、改配额（GUI） |
-| `last_run` | 最后一次真正跑批的日期 `YYYY-MM-DD`；等于今天时本轮跳过 | 跑批结束（dry-run 不写） |
+| `last_run` | 最后一次真正跑批的日期 `YYYY-MM-DD`；等于今天且增量达标时本轮跳过 | 跑批结束（dry-run 不写） |
 
-一天一次的判定点在跑批入口（GUI「开始跑批」与批量子命令 `ilife798_batch.py run`）：
-先按 `last_run` 摘掉今天跑过的号，全部跑过就直接返回「明天再来」；真实跑完后把这批 uid 的
-`last_run` 写成今天。第二天 `last_run` 不等于今天，账号自动恢复可跑。
+**每日积分增量目标（2026-12-20 起）**
+
+“一天一次”不再只看 `last_run`，还看**今天实际拿到多少积分**：
+
+| 通道 | 每日目标 | 达标线（“左右”按 90% 算） |
+|---|---|---|
+| 只有小程序 token | 100 | 90 |
+| 只有 App token | 200 | 180 |
+| App + 小程序都有 | 300（按总增量算） | 270 |
+
+| 今天状态 | 跑批入口的行为 |
+|---|---|
+| 没跑过（`last_run` ≠ 今天） | 正常跑 |
+| 跑过且达标（今日增量 ≥ 达标线） | 跳过 |
+| 跑过但未达标 / 账本没有记录 | **重新执行**，结果累加到今日账本 |
+
+- 账本：`C:/ilife798/daily-gain.json`（env `ILIFE798_DAILY_GAIN` 可改路径），只保留最近 7 天；
+  结构 `{"days":{"YYYY-MM-DD":{"<uid>":{"label":"","app":0,"mini":0,"total":0}}}}`。
+- 目标与容差可用环境变量覆盖：`ILIFE798_TARGET_MINI` / `ILIFE798_TARGET_APP` /
+  `ILIFE798_TARGET_BOTH` / `ILIFE798_TARGET_TOLERANCE`（0–1）。
+- 账号页「今日」列显示 `可跑` / `已达标 X/Y` / `未达标 X/Y`。
+- 判定点在跑批入口（GUI「开始跑批」与批量子命令 `ilife798_batch.py run`）；跑批期间每轮结果
+  累加进账本，未达标的号下一次点「开始跑批」会重新放回本轮。第二天 `last_run` 与账本都换天，自动恢复。
+- 签名适配：App 通道 3.1.11+ 改为 **BLAKE3 keyed**（key = K8(8B) ‖ a(tv)(8B) ‖ b(token)(8B) ‖ c(path)(8B)，
+  输出 16 字节 hex），版本号/UA 升到 `3.1.12`；小程序通道仍为 `md5(adId + bucket + token[-8:] + uid[-8:] + salt)`。
+  `src/ilife798_pc.py` 内置纯 Python BLAKE3，不依赖 `blake3` 包。
 
 **折算老数据**
 

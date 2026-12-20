@@ -155,6 +155,10 @@ try:
             {"name": "今天跑过", "uid": "u-run", "app_token": "t", "last_run": today},
             {"name": "今天没跑", "uid": "u-idle", "app_token": "t"},
         ], handle, ensure_ascii=False)
+    import ilife798_daily as daily
+    LEDGER = os.path.join(tempfile.mkdtemp(), "daily-gain.json")
+    os.environ["ILIFE798_DAILY_GAIN"] = LEDGER
+    daily.record([{"uid": "u-run", "gained": 200, "channel": "app"}], LEDGER)
     page4 = pages.BatchPage(TODAY_FILE)
     page4.show()
     pump(80)

@@ -94,8 +94,18 @@ check("记下 1 个", rep["marked"], ["甲"])
 d = {e["name"]: e for e in disk()}
 check("甲的 last_run = 今天", d["甲"]["last_run"], TODAY)
 check("乙没被动", "last_run" in d["乙"], False)
-check("今天跑过的不再选中", quota.filter_ran_today([F], ["1111", "2222"], NOW), ["1111"])
-check("换了日期自动恢复", quota.filter_ran_today([F], ["1111", "2222"], datetime(2026, 11, 25, 9, 0, 0)), [])
+# 今天跑过但没达标增量 → 重新选中（未达标不算跑完）；账本记到达标后才跳过
+check("今天跑过但未达标的重新选中",
+      quota.filter_ran_today([F], ["1111", "2222"], NOW), [])
+check("未达标的记入重跑名单",
+      quota.ran_today_unmet([F], ["1111", "2222"], NOW), ["1111"])
+import ilife798_daily as daily
+LEDGER = os.path.join(tempfile.mkdtemp(), "daily-gain.json")
+daily.record([{"uid": "1111", "gained": 180, "channel": "app"}], LEDGER, NOW)
+check("达标后今天跑过的不再选中",
+      quota.filter_ran_today([F], ["1111", "2222"], NOW, ledger_path=LEDGER), ["1111"])
+check("换了日期自动恢复",
+      quota.filter_ran_today([F], ["1111", "2222"], datetime(2026, 11, 25, 9, 0, 0)), [])
 rep2 = quota.mark_ran([F], ["1111"], NOW)
 check("同一秒重复写不重复记", rep2["marked"], [])
 check("标记不改到期日", "expires_at" in d["甲"], False)

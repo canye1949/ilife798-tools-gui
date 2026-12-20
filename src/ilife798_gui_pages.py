@@ -236,22 +236,32 @@ class BatchPage(QWidget):
             self.sig_log.emit("账号源里没有可用账号（缺 uid 或 token）", "err")
             return
 
-        # 一天一次：今天已经跑过的账号从本轮里摘掉（跑完会写 last_run）
+        # 一天一次 + 每日增量目标：今天跑过且达标才跳过；跑过但没拿到
+        # 小程序 100 / App 200 / 双端 300（左右按 90%）的账号放回本轮重跑。
         quota_paths = [part.strip().strip('"') for part in source.replace(";", ",").split(",") if part.strip()]
         quota_paths = [path for path in quota_paths if os.path.isfile(path)]
+        uids = [str(a.get("uid") or "") for a in accounts]
+        ran = set()
+        short = []
         try:
             import ilife798_quota as quota
-            ran = set(quota.filter_ran_today(quota_paths, [str(a.get("uid") or "") for a in accounts]))
+            ran = set(quota.filter_ran_today(quota_paths, uids))
+            short = list(quota.ran_today_unmet(quota_paths, uids))
         except Exception as exc:
-            ran = set()
             self.sig_log.emit("配额模块不可用，跳过「今天已跑」过滤：%s" % exc, "warn")
+        if short:
+            short_names = [str(a.get("name") or a.get("phone") or a.get("uid") or "?")
+                           for a in accounts if str(a.get("uid") or "") in short]
+            self.sig_log.emit("今天跑过但未达每日增量目标，重新执行 %d 个：%s"
+                              % (len(short_names), "、".join(short_names)), "warn")
         if ran:
             names = [str(a.get("name") or a.get("phone") or a.get("uid") or "?")
                      for a in accounts if str(a.get("uid") or "") in ran]
-            self.sig_log.emit("今天已经跑过，跳过 %d 个：%s（明天再跑）" % (len(names), "、".join(names)), "warn")
+            self.sig_log.emit("今天已经达标，跳过 %d 个：%s（明天再跑）" % (len(names), "、".join(names)), "warn")
             accounts = [a for a in accounts if str(a.get("uid") or "") not in ran]
+            short = [uid for uid in short if uid not in ran]
             if not accounts:
-                self.sig_log.emit("本轮没有可跑账号：全部都在今天跑过了（配额按天算，一天一次）", "err")
+                self.sig_log.emit("本轮没有可跑账号：全部都在今天达标了（配额按天算，一天一次）", "err")
                 return
         self._quota_paths = quota_paths
 
@@ -463,6 +473,12 @@ class BatchPage(QWidget):
             return
         # 一天一次：真实跑完才记 last_run（dry-run 不记，明天照常能跑）
         if not getattr(self, "_dry_run", False):
+            # 先把本轮拿到（已核验）的增量记进今日账本：今天没达标的号下次会被重新执行
+            try:
+                import ilife798_daily as daily
+                daily.record(results)
+            except Exception as exc:
+                self.sig_log.emit("记录今日增量失败：%s" % exc, "warn")
             try:
                 import ilife798_quota as quota
                 marked = quota.mark_ran(getattr(self, "_quota_paths", []),
@@ -666,6 +682,12 @@ class AccountsPage(QWidget):
         rows: List[List[str]] = []
         colors: List[List[Optional[str]]] = []
         tooltips: List[str] = []
+        try:
+            import ilife798_daily as daily
+            daily_ledger = daily.load_ledger()
+        except Exception:
+            daily = None
+            daily_ledger = None
         # 只画命中的号；index 仍是 self.accounts 里的原始位置，查积分结果按它对齐
         for index, account in self.visible_accounts():
             uid = str(account.get("uid") or "")
@@ -677,7 +699,19 @@ class AccountsPage(QWidget):
             raw = self.raw_entries.get(uid) or account
             days = quota.days_left(raw)
             dead = quota.is_dead(raw)
-            today_text = "已跑" if quota.ran_today(raw) else "可跑"
+            if quota.ran_today(raw):
+                today_text = "已跑"
+                if daily is not None:
+                    try:
+                        st = daily.status_of(raw, daily_ledger)
+                        if st["met"]:
+                            today_text = "已达标 %d/%d" % (st["gained"], st["target"]) if st["target"] else "已跑"
+                        else:
+                            today_text = "未达标 %d/%d" % (st["gained"], st["target"])
+                    except Exception:
+                        today_text = "已跑"
+            else:
+                today_text = "可跑"
             info = self.info_results[index] if index < len(self.info_results) else {}
             available = info.get("available")
             wallet = info.get("wallet_total")

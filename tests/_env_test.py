@@ -29,7 +29,7 @@ def by_item(rows):
 # ---------------------------------------------------------------- 1. 首次：补目录 + 建空账号
 rows = envmod.run_checks(offline=True)
 first = by_item(rows)
-check("python 项通过", first["python"].status, envmod.OK)
+check("python 项可用（太新只给 WARN）", first["python"].status in (envmod.OK, envmod.WARN), True)
 check("标准库齐全", first["stdlib"].status, envmod.OK)
 check("同目录脚本齐全", first["modules"].status, envmod.OK)
 check("数据目录已建", os.path.isdir(TMP), True)
